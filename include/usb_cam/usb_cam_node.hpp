@@ -65,6 +65,7 @@ public:
   ~UsbCamNode();
 
   void init();
+  [[noreturn]] void fatalExit(const std::string & message);
   void get_params();
   void assign_params(const std::vector<rclcpp::Parameter> & parameters);
   void set_v4l2_params();

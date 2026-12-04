@@ -27,6 +27,7 @@
 // POSSIBILITY OF SUCH DAMAGE.
 
 #include <cmath>
+#include <cstdlib>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -145,6 +146,20 @@ std::string resolve_device_path(const std::string& path)
   return path;
 }
 
+[[noreturn]] void UsbCamNode::fatalExit(const std::string & message)
+{
+  RCLCPP_FATAL(this->get_logger(), "%s", message.c_str());
+  std::cerr.flush();
+  std::cout.flush();
+  rclcpp::shutdown();
+  // rclcpp::shutdown() only marks the context; a composable container keeps
+  // its process (and the other components) alive.  Do not run component
+  // destructors here (they may block on a wedged V4L2 fd): exit immediately
+  // so launch respawn=True restarts the whole camera stack.  The kernel
+  // releases the fd when the process dies.
+  std::_Exit(EXIT_FAILURE);
+}
+
 void UsbCamNode::init()
 {
   // Route UsbCam library logs into the node logger before any device work.
@@ -227,9 +242,7 @@ void UsbCamNode::init()
   io_method_t io_method = usb_cam::utils::io_method_from_string(m_parameters.io_method_name);
   if (io_method == usb_cam::utils::IO_METHOD_UNKNOWN)
   {
-    RCLCPP_ERROR_ONCE(this->get_logger(), "Unknown IO method '%s'", m_parameters.io_method_name.c_str());
-    rclcpp::shutdown();
-    return;
+    fatalExit("Unknown IO method '" + m_parameters.io_method_name + "'");
   }
 
   // configure the camera
@@ -240,9 +253,7 @@ void UsbCamNode::init()
   }
   catch (const std::exception& e)
   {
-    RCLCPP_ERROR(this->get_logger(), "Failed to configure camera: %s", e.what());
-    rclcpp::shutdown();
-    return;
+    fatalExit(std::string("Failed to configure camera: ") + e.what());
   }
 
   set_v4l2_params();
@@ -258,11 +269,9 @@ void UsbCamNode::init()
   }
   catch (const std::exception& e)
   {
-    RCLCPP_ERROR(this->get_logger(), "Failed to start camera stream: %s", e.what());
-    RCLCPP_ERROR(this->get_logger(), "Check dmesg for USB/UVC errors");
-    m_camera->shutdown();
-    rclcpp::shutdown();
-    return;
+    fatalExit(
+      std::string("Failed to start camera stream: ") + e.what() +
+      " (check dmesg for USB/UVC errors)");
   }
 
   // Publish/capture timer is independent from the device frame interval:
@@ -272,18 +281,14 @@ void UsbCamNode::init()
   if (!(publish_rate > 0.0) || !std::isfinite(publish_rate) ||
     publish_rate > 1000.0)
   {
-    RCLCPP_ERROR(this->get_logger(), "Invalid publish_rate %f (framerate %d)",
-                 publish_rate, m_parameters.framerate);
-    m_camera->shutdown();
-    rclcpp::shutdown();
-    return;
+    fatalExit(
+      "Invalid publish_rate " + std::to_string(publish_rate) +
+      " (framerate " + std::to_string(m_parameters.framerate) + ")");
   }
   const int64_t period_ms = static_cast<int64_t>(1000.0 / publish_rate);
   if (period_ms <= 0) {
-    RCLCPP_ERROR(this->get_logger(), "publish_rate %f gives a zero timer period", publish_rate);
-    m_camera->shutdown();
-    rclcpp::shutdown();
-    return;
+    fatalExit(
+      "publish_rate " + std::to_string(publish_rate) + " gives a zero timer period");
   }
   m_timer = this->create_wall_timer(std::chrono::milliseconds(period_ms),
                                     std::bind(&UsbCamNode::update, this));
@@ -701,11 +706,9 @@ bool UsbCamNode::take_and_send_image()
       // Escalate instead of dropping forever: the container is launched with
       // respawn=True, so exiting here restarts the whole camera stack (usb_cam,
       // recorder and apriltag) and the failure is visible in the logs.
-      RCLCPP_FATAL(get_logger(),
-                   "%d consecutive bad frames (last: %s); shutting the camera stack down so the "
-                   "container respawns", m_bad_frame_streak, reason.c_str());
-      rclcpp::shutdown();
-      return false;
+      fatalExit(
+        std::to_string(m_bad_frame_streak) + " consecutive bad frames (last: " +
+        reason + "); shutting the camera stack down so the container respawns");
     }
     return false;
   }

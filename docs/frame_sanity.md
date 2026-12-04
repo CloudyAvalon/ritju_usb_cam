@@ -38,9 +38,12 @@ When the threshold is reached the node logs
 shutting the camera stack down so the container respawns
 ```
 
-and calls `rclcpp::shutdown()`. The back-camera launch starts the composable
-container with `respawn=True, respawn_delay=10`, so the whole stack
-(`usb_cam`, `cpp_video_stream`, `apriltag_ros`) is restarted about 10 s later.
+and calls `UsbCamNode::fatalExit()`.  A composable container does **not** exit
+just because `rclcpp::shutdown()` was called by one component, so `fatalExit()`
+logs FATAL and terminates the container process with `_Exit(EXIT_FAILURE)`.
+The back-camera launch starts the composable container with
+`respawn=True, respawn_delay=10`, so the whole stack (`usb_cam`,
+`cpp_video_stream`, `apriltag_ros`) is restarted about 10 s later.
 This makes a persistent driver failure visible in the logs and in the container
 restart count instead of silently publishing nothing forever.
 
