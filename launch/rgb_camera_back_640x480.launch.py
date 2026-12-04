@@ -44,7 +44,9 @@ from container_components import selected_components  # noqa: E402
 from video_stream_config import image_stream_component  # noqa: E402
 
 from launch import LaunchDescription  # noqa: E402
-from launch_ros.actions import ComposableNodeContainer  # noqa: E402
+from launch.actions import RegisterEventHandler  # noqa: E402
+from launch.event_handlers import OnProcessStart  # noqa: E402
+from launch_ros.actions import ComposableNodeContainer, LoadComposableNodes  # noqa: E402
 from launch_ros.descriptions import ComposableNode  # noqa: E402
 
 import json
@@ -132,14 +134,26 @@ def generate_launch_description():
         camera_nodes.append(apriltag_component())
     print(f'[usb_cam] back-camera container components: {"+".join(components)}')
 
-    ld.add_action(ComposableNodeContainer(
+    container = ComposableNodeContainer(
         name='usb_cam_with_image_stream_container',
         namespace='',
         package='rclcpp_components',
         executable='component_container_mt',
-        composable_node_descriptions=camera_nodes,
+        # Loaded by the OnProcessStart handler below, so a respawned container
+        # gets its components loaded again (the built-in one-shot load does not
+        # re-run after respawn).
+        composable_node_descriptions=[],
         output='screen',
         # respawn keeps camera and recorder alive across USB dropouts.
-        respawn=True, respawn_delay=20,
-    ))
+        respawn=True, respawn_delay=10,
+    )
+    load_nodes = LoadComposableNodes(
+        composable_node_descriptions=camera_nodes,
+        target_container=container,
+    )
+    ld.add_action(container)
+    ld.add_action(RegisterEventHandler(OnProcessStart(
+        target_action=container,
+        on_start=[load_nodes],
+    )))
     return ld

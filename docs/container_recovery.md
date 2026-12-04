@@ -39,7 +39,30 @@ Fatal paths that use it:
 [INFO] [component_container_mt-1]: process started with pid ...
 ```
 
-The last line is the launch respawn about 10 s later.
+The last line is the launch respawn about 10 s later.  Each respawn is
+followed by
+
+```text
+[usb_cam_with_image_stream_container]: Load Library: .../libusb_cam_node.so
+[usb_cam_with_image_stream_container]: Instantiate class: ...UsbCamNode
+```
+
+because the launches no longer rely on `ComposableNodeContainer`'s one-shot
+component load.  They start the container with an empty description list and
+register:
+
+```python
+RegisterEventHandler(OnProcessStart(
+    target_action=container,
+    on_start=[LoadComposableNodes(
+        composable_node_descriptions=nodes,
+        target_container=container,
+    )],
+))
+```
+
+`OnProcessStart` fires for the initial process and for every respawn, so the
+camera, recorder and AprilTag components are loaded again each time.
 
 ## Trade-off
 
