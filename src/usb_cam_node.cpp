@@ -274,6 +274,8 @@ void UsbCamNode::init()
       " (check dmesg for USB/UVC errors)");
   }
 
+  m_last_frame_time = std::chrono::steady_clock::now();
+
   // Publish/capture timer is independent from the device frame interval:
   // publish_rate wins when set, otherwise keep the legacy framerate behaviour.
   const double publish_rate = usb_cam::utils::effective_publish_rate(
@@ -739,6 +741,9 @@ bool UsbCamNode::take_and_send_image()
     m_image_publisher->publish(*m_image_msg, *m_camera_info_msg);
   }
 
+  ++m_captured_frames;
+  m_last_frame_time = std::chrono::steady_clock::now();
+
   if (m_parameters.pub_compressed)
   {
     RCLCPP_INFO_ONCE(get_logger(), "publish compressed image topic.");
@@ -795,18 +800,54 @@ UsbCamNode::parameters_callback(const std::vector<rclcpp::Parameter>& parameters
 
 void UsbCamNode::update()
 {
-  if (m_camera->is_capturing())
+  try
   {
-    // If the camera exposure longer higher than the framerate period
-    // then that caps the framerate.
-    // auto t0 = now();
-    if (!take_and_send_image())
+    if (m_camera->is_capturing())
     {
-      RCLCPP_DEBUG_THROTTLE(
-        this->get_logger(), *this->get_clock(), 5000,
-        "no frame published this tick (no new frame or a dropped frame)");
+      // If the camera exposure longer higher than the framerate period
+      // then that caps the framerate.
+      // auto t0 = now();
+      if (!take_and_send_image())
+      {
+        RCLCPP_DEBUG_THROTTLE(
+          this->get_logger(), *this->get_clock(), 5000,
+          "no frame published this tick (no new frame or a dropped frame)");
+
+        const double no_frame_s = std::chrono::duration<double>(
+          std::chrono::steady_clock::now() - m_last_frame_time).count();
+        if (no_frame_s > 5.0)
+        {
+          RCLCPP_WARN_THROTTLE(
+            this->get_logger(), *this->get_clock(), usb_cam::kLogThrottleMs,
+            "no frame for %.1fs: %s", no_frame_s,
+            m_camera->last_frame_error().c_str());
+        }
+      }
     }
   }
+  catch (const std::exception& e)
+  {
+    RCLCPP_ERROR_THROTTLE(
+      this->get_logger(), *this->get_clock(), 1000,
+      "capture loop exception: %s", e.what());
+  }
+  catch (...)
+  {
+    RCLCPP_ERROR_THROTTLE(
+      this->get_logger(), *this->get_clock(), 1000,
+      "capture loop exception: unknown");
+  }
+
+  // Normal-operation heartbeat: this is intentionally INFO_THROTTLE so a
+  // healthy camera still produces a line every few seconds in field logs.
+  const double no_frame_s = std::chrono::duration<double>(
+    std::chrono::steady_clock::now() - m_last_frame_time).count();
+  RCLCPP_INFO_THROTTLE(
+    this->get_logger(), *this->get_clock(), usb_cam::kLogThrottleMs,
+    "usb_cam heartbeat: captured=%llu bad=%zu capturing=%s no_frame=%.1fs last_error=%s",
+    static_cast<unsigned long long>(m_captured_frames), m_bad_frame_total,
+    m_camera->is_capturing() ? "true" : "false", no_frame_s,
+    m_camera->last_frame_error().c_str());
 }
 
 }  // namespace usb_cam
