@@ -989,18 +989,37 @@ bool UsbCam::grab_image()
       return false;
     }
 
+    m_last_frame_error = "select failed: errno=" + std::to_string(errno);
     log(
-      log_level_t::ERROR,
-      "Something went wrong, exiting... errno=" + std::to_string(errno));
-    throw errno;
+      log_level_t::WARN_THROTTLE,
+      "usb_cam: select failed: errno=" + std::to_string(errno));
+    return false;
   }
 
   if (0 == r) {
-    log(log_level_t::ERROR, "Select timeout, exiting...");
-    throw "select timeout";
+    // No frame for 5 s.  This used to throw from the timer callback; do not
+    // let a stalled device kill the executor, report it through the regular
+    // dropped-frame path (and the no-frame watchdog) instead.
+    m_last_frame_error = "select timeout after 5s";
+    log(log_level_t::WARN_THROTTLE, "usb_cam: select timeout after 5s; no frame from device");
+    return false;
   }
 
-  return read_frame();
+  try {
+    return read_frame();
+  } catch (const std::exception & e) {
+    m_last_frame_error = std::string("capture failed: ") + e.what();
+    return false;
+  } catch (const char * e) {
+    m_last_frame_error = std::string("capture failed: ") + e;
+    return false;
+  } catch (int e) {
+    m_last_frame_error = "capture failed: errno=" + std::to_string(e);
+    return false;
+  } catch (...) {
+    m_last_frame_error = "capture failed: unknown exception";
+    return false;
+  }
 }
 
 // enables/disables auto focus

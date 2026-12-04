@@ -27,6 +27,7 @@
 // POSSIBILITY OF SUCH DAMAGE.
 
 #include <cmath>
+#include <cstdlib>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -39,6 +40,14 @@ const char BASE_TOPIC_NAME[] = "image_raw";
 
 namespace usb_cam
 {
+namespace
+{
+int64_t nowUs()
+{
+  return std::chrono::duration_cast<std::chrono::microseconds>(
+    std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+}  // namespace
 
 UsbCamNode::UsbCamNode(const rclcpp::NodeOptions& node_options)
   : Node("usb_cam", node_options)
@@ -107,6 +116,11 @@ UsbCamNode::~UsbCamNode()
   m_service_capture.reset();
   m_parameters_callback_handle.reset();
 
+  m_watchdog_stop.store(true);
+  if (m_watchdog_thread.joinable()) {
+    m_watchdog_thread.join();
+  }
+
   delete (m_camera);
 }
 
@@ -143,6 +157,45 @@ std::string resolve_device_path(const std::string& path)
     return target_path.string();
   }
   return path;
+}
+
+[[noreturn]] void UsbCamNode::fatalExit(const std::string & message)
+{
+  RCLCPP_FATAL(this->get_logger(), "%s", message.c_str());
+  std::cerr.flush();
+  std::cout.flush();
+  rclcpp::shutdown();
+  // rclcpp::shutdown() only marks the context; a composable container keeps
+  // its process (and the other components) alive.  Do not run component
+  // destructors here (they may block on a wedged V4L2 fd): exit immediately
+  // so launch respawn=True restarts the whole camera stack.  The kernel
+  // releases the fd when the process dies.
+  std::_Exit(EXIT_FAILURE);
+}
+
+void UsbCamNode::watchdogLoop()
+{
+  while (rclcpp::ok() && !m_watchdog_stop.load()) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+    const int64_t now = nowUs();
+    const int64_t last = m_last_frame_time_us.load();
+    const int64_t started = m_capture_started_us.load();
+    const double no_frame_s = (now - last) / 1e6;
+    const double capture_blocked_s = started ? (now - started) / 1e6 : 0.0;
+
+    RCLCPP_INFO_THROTTLE(
+      this->get_logger(), *this->get_clock(), usb_cam::kLogThrottleMs,
+      "usb_cam heartbeat: captured=%llu bad=%zu no_frame=%.1fs capture_blocked=%.1fs",
+      static_cast<unsigned long long>(m_captured_frames.load()),
+      m_bad_frame_total.load(), no_frame_s, capture_blocked_s);
+
+    if (started && capture_blocked_s > 10.0) {
+      fatalExit(
+        "capture callback blocked for " + std::to_string(capture_blocked_s) +
+        " s (GPU undistort / V4L2 hang); restarting the camera stack");
+    }
+  }
 }
 
 void UsbCamNode::init()
@@ -227,9 +280,7 @@ void UsbCamNode::init()
   io_method_t io_method = usb_cam::utils::io_method_from_string(m_parameters.io_method_name);
   if (io_method == usb_cam::utils::IO_METHOD_UNKNOWN)
   {
-    RCLCPP_ERROR_ONCE(this->get_logger(), "Unknown IO method '%s'", m_parameters.io_method_name.c_str());
-    rclcpp::shutdown();
-    return;
+    fatalExit("Unknown IO method '" + m_parameters.io_method_name + "'");
   }
 
   // configure the camera
@@ -240,9 +291,7 @@ void UsbCamNode::init()
   }
   catch (const std::exception& e)
   {
-    RCLCPP_ERROR(this->get_logger(), "Failed to configure camera: %s", e.what());
-    rclcpp::shutdown();
-    return;
+    fatalExit(std::string("Failed to configure camera: ") + e.what());
   }
 
   set_v4l2_params();
@@ -258,12 +307,12 @@ void UsbCamNode::init()
   }
   catch (const std::exception& e)
   {
-    RCLCPP_ERROR(this->get_logger(), "Failed to start camera stream: %s", e.what());
-    RCLCPP_ERROR(this->get_logger(), "Check dmesg for USB/UVC errors");
-    m_camera->shutdown();
-    rclcpp::shutdown();
-    return;
+    fatalExit(
+      std::string("Failed to start camera stream: ") + e.what() +
+      " (check dmesg for USB/UVC errors)");
   }
+
+  m_last_frame_time_us.store(nowUs());
 
   // Publish/capture timer is independent from the device frame interval:
   // publish_rate wins when set, otherwise keep the legacy framerate behaviour.
@@ -272,21 +321,18 @@ void UsbCamNode::init()
   if (!(publish_rate > 0.0) || !std::isfinite(publish_rate) ||
     publish_rate > 1000.0)
   {
-    RCLCPP_ERROR(this->get_logger(), "Invalid publish_rate %f (framerate %d)",
-                 publish_rate, m_parameters.framerate);
-    m_camera->shutdown();
-    rclcpp::shutdown();
-    return;
+    fatalExit(
+      "Invalid publish_rate " + std::to_string(publish_rate) +
+      " (framerate " + std::to_string(m_parameters.framerate) + ")");
   }
   const int64_t period_ms = static_cast<int64_t>(1000.0 / publish_rate);
   if (period_ms <= 0) {
-    RCLCPP_ERROR(this->get_logger(), "publish_rate %f gives a zero timer period", publish_rate);
-    m_camera->shutdown();
-    rclcpp::shutdown();
-    return;
+    fatalExit(
+      "publish_rate " + std::to_string(publish_rate) + " gives a zero timer period");
   }
   m_timer = this->create_wall_timer(std::chrono::milliseconds(period_ms),
                                     std::bind(&UsbCamNode::update, this));
+  m_watchdog_thread = std::thread(&UsbCamNode::watchdogLoop, this);
   RCLCPP_INFO(this->get_logger(), "Publishing at %.3f Hz (device framerate %d)", publish_rate,
               m_parameters.framerate);
 }
@@ -617,6 +663,7 @@ cv::Mat UsbCamNode::gpuUndistort(cv::Mat& img, cv::Mat map1, cv::Mat map2)
 {
   try
   {
+    RCLCPP_INFO_ONCE(get_logger(), "gpuUndistort: querying CUDA device count");
     if (cv::cuda::getCudaEnabledDeviceCount() == 0)
     {
       RCLCPP_WARN(get_logger(), "No CUDA device available, falling back to CPU");
@@ -627,16 +674,20 @@ cv::Mat UsbCamNode::gpuUndistort(cv::Mat& img, cv::Mat map1, cv::Mat map2)
 
     if (!gpu_map_uploaded)
     {
+      RCLCPP_INFO_ONCE(get_logger(), "gpuUndistort: uploading maps");
       gpuMap1.upload(map1);
       gpuMap2.upload(map2);
       gpu_map_uploaded = true;
     }
 
     cv::cuda::GpuMat gpuImg, gpuDst;
+    RCLCPP_INFO_ONCE(get_logger(), "gpuUndistort: uploading image");
     gpuImg.upload(img);
 
+    RCLCPP_INFO_ONCE(get_logger(), "gpuUndistort: remap");
     cv::cuda::remap(gpuImg, gpuDst, gpuMap1, gpuMap2, cv::INTER_LINEAR, cv::BORDER_REFLECT);
 
+    RCLCPP_INFO_ONCE(get_logger(), "gpuUndistort: download");
     cv::Mat dst;
     gpuDst.download(dst);
     return dst;
@@ -684,12 +735,12 @@ bool UsbCamNode::take_and_send_image()
       // No frame completed since the last tick: normal jitter, nothing to log.
       return false;
     }
-    ++m_bad_frame_total;
+    m_bad_frame_total.fetch_add(1);
     ++m_bad_frame_streak;
     if (m_bad_frame_streak == 1 || (m_bad_frame_streak % 10) == 0)
     {
       RCLCPP_ERROR(get_logger(), "dropping frame (%zu total, %d consecutive): %s",
-                   m_bad_frame_total, m_bad_frame_streak, reason.c_str());
+                   m_bad_frame_total.load(), m_bad_frame_streak, reason.c_str());
     }
     else
     {
@@ -701,11 +752,9 @@ bool UsbCamNode::take_and_send_image()
       // Escalate instead of dropping forever: the container is launched with
       // respawn=True, so exiting here restarts the whole camera stack (usb_cam,
       // recorder and apriltag) and the failure is visible in the logs.
-      RCLCPP_FATAL(get_logger(),
-                   "%d consecutive bad frames (last: %s); shutting the camera stack down so the "
-                   "container respawns", m_bad_frame_streak, reason.c_str());
-      rclcpp::shutdown();
-      return false;
+      fatalExit(
+        std::to_string(m_bad_frame_streak) + " consecutive bad frames (last: " +
+        reason + "); shutting the camera stack down so the container respawns");
     }
     return false;
   }
@@ -735,6 +784,9 @@ bool UsbCamNode::take_and_send_image()
   {
     m_image_publisher->publish(*m_image_msg, *m_camera_info_msg);
   }
+
+  ++m_captured_frames;
+  m_last_frame_time_us.store(nowUs());
 
   if (m_parameters.pub_compressed)
   {
@@ -792,18 +844,35 @@ UsbCamNode::parameters_callback(const std::vector<rclcpp::Parameter>& parameters
 
 void UsbCamNode::update()
 {
-  if (m_camera->is_capturing())
+  m_capture_started_us.store(nowUs());
+  try
   {
-    // If the camera exposure longer higher than the framerate period
-    // then that caps the framerate.
-    // auto t0 = now();
-    if (!take_and_send_image())
+    if (m_camera->is_capturing())
     {
-      RCLCPP_DEBUG_THROTTLE(
-        this->get_logger(), *this->get_clock(), 5000,
-        "no frame published this tick (no new frame or a dropped frame)");
+      // If the camera exposure longer higher than the framerate period
+      // then that caps the framerate.
+      // auto t0 = now();
+      if (!take_and_send_image())
+      {
+        RCLCPP_DEBUG_THROTTLE(
+          this->get_logger(), *this->get_clock(), 5000,
+          "no frame published this tick (no new frame or a dropped frame)");
+      }
     }
   }
+  catch (const std::exception& e)
+  {
+    RCLCPP_ERROR_THROTTLE(
+      this->get_logger(), *this->get_clock(), 1000,
+      "capture loop exception: %s", e.what());
+  }
+  catch (...)
+  {
+    RCLCPP_ERROR_THROTTLE(
+      this->get_logger(), *this->get_clock(), 1000,
+      "capture loop exception: unknown");
+  }
+  m_capture_started_us.store(0);
 }
 
 }  // namespace usb_cam

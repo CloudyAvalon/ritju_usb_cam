@@ -31,8 +31,12 @@
 #ifndef USB_CAM__USB_CAM_NODE_HPP_
 #define USB_CAM__USB_CAM_NODE_HPP_
 
+#include <atomic>
+#include <chrono>
+#include <cstdint>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "camera_info_manager/camera_info_manager.hpp"
@@ -65,6 +69,8 @@ public:
   ~UsbCamNode();
 
   void init();
+  [[noreturn]] void fatalExit(const std::string & message);
+  void watchdogLoop();
   void get_params();
   void assign_params(const std::vector<rclcpp::Parameter> & parameters);
   void set_v4l2_params();
@@ -90,9 +96,14 @@ public:
 
   parameters_t m_parameters;
 
-  size_t m_bad_frame_total{0};
+  std::atomic<size_t> m_bad_frame_total{0};
   int m_bad_frame_streak{0};
   int m_frame_sanity_max_consecutive{10};
+  std::atomic<uint64_t> m_captured_frames{0};
+  std::atomic<int64_t> m_last_frame_time_us{0};
+  std::atomic<int64_t> m_capture_started_us{0};
+  std::atomic<bool> m_watchdog_stop{false};
+  std::thread m_watchdog_thread;
 
   sensor_msgs::msg::CameraInfo::SharedPtr m_camera_info_msg;
   std::shared_ptr<camera_info_manager::CameraInfoManager> m_camera_info;
@@ -104,7 +115,9 @@ public:
 
   cv::Mat cameraMatrix;
   cv::Mat distCoeffs;
-  void undistortImage(std::unique_ptr<sensor_msgs::msg::Image>& src, std::shared_ptr<camera_info_manager::CameraInfo> camera_info);
+  void undistortImage(
+    std::unique_ptr<sensor_msgs::msg::Image> & src,
+    std::shared_ptr<camera_info_manager::CameraInfo> camera_info);
 
   bool map_generated{false};
   cv::Mat map1, map2;
@@ -112,8 +125,8 @@ public:
   bool gpu_map_uploaded{false};
   cv::cuda::GpuMat gpuMap1, gpuMap2;
 
-  void undistortImage2(cv::Mat& src);
-  cv::Mat gpuUndistort(cv::Mat& img, cv::Mat map1, cv::Mat map2);
+  void undistortImage2(cv::Mat & src);
+  cv::Mat gpuUndistort(cv::Mat & img, cv::Mat map1, cv::Mat map2);
 
 };
 }  // namespace usb_cam
