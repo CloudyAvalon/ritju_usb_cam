@@ -62,3 +62,36 @@ selection behaves identically at 640x480 and 1280x1024.
 
 Driver frame validation and the consecutive-failure escalation are described in
 [frame_sanity.md](frame_sanity.md).
+
+## Topic remapping
+
+The back camera must publish under `/rgb_camera_back/...`, while the other RGB
+cameras use their own namespaces:
+
+| node topic | remapped to |
+|---|---|
+| `image_raw` | `/rgb_camera_back/image_raw` |
+| `image_raw/compressed` | `/rgb_camera_back/compressed` |
+| `camera_info` | `/rgb_camera_back/camera_info` |
+
+`rgb_camera_back_640x480.launch.py` now applies these mappings **explicitly** in
+the `ComposableNode` and prints them at startup:
+
+```text
+[usb_cam] rgb_camera_back remappings: [('image_raw', 'rgb_camera_back/image_raw'), ...]
+```
+
+This deliberately does not depend on `CameraConfig`'s auto-remapping, which can
+be missing in older installed copies or different pydantic versions.
+
+If the actual topic is still `/image_raw`:
+
+1. check that the launch log above is present; if not, manager launched an old
+   `/capella` copy of the launch;
+2. compare `ros2 pkg prefix usb_cam` in the manager environment with the shell;
+3. check the node's topics with
+   `ros2 node info /rgb_camera_back` (it should list
+   `/rgb_camera_back/image_raw`, not `/image_raw`).
+
+`back_640x480.yaml` contains driver/format parameters only; topic names are
+controlled by the launch remappings, not by that YAML.

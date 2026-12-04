@@ -110,6 +110,18 @@ if camera_infos != None:
 #     # Add more Camera's here and they will automatically be launched below
 # )
 
+# Back-camera remappings are explicit here.  Do not rely only on
+# CameraConfig's auto-remappings: if it is missing/None (different pydantic
+# version, older installed copy) the node publishes /image_raw.
+BACK_REMAPPINGS = [
+    ('image_raw', 'rgb_camera_back/image_raw'),
+    ('image_raw/compressed', 'rgb_camera_back/compressed'),
+    ('image_raw/compressedDepth', 'rgb_camera_back/compressedDepth'),
+    ('image_raw/theora', 'rgb_camera_back/image_raw/theora'),
+    ('camera_info', 'rgb_camera_back/camera_info'),
+]
+
+
 def generate_launch_description():
     ld = LaunchDescription()
 
@@ -119,10 +131,11 @@ def generate_launch_description():
             name=camera.name,
             namespace=camera.namespace,
             parameters=[str(camera.param_path)],
-            remappings=camera.remappings,
+            remappings=BACK_REMAPPINGS,
         )
         for camera in CAMERAS
     ]
+    print(f'[usb_cam] rgb_camera_back remappings: {BACK_REMAPPINGS}')
     # Camera, recorder and charger detector share one container process: a
     # single launch entry, one process and one respawn policy cover them.  The
     # optional nodes are selected by USB_CAM_CONTAINER_COMPONENTS (camera,
