@@ -657,7 +657,6 @@ bool UsbCamNode::take_and_send_image()
   {
     m_image_msg->width = m_camera->get_image_width();
     m_image_msg->height = m_camera->get_image_height();
-    m_image_msg->encoding = m_camera->get_pixel_format()->ros();
     m_image_msg->step = m_camera->get_image_step();
     if (m_image_msg->step == 0)
     {
@@ -667,6 +666,12 @@ bool UsbCamNode::take_and_send_image()
     }
     m_image_msg->data.resize(m_camera->get_image_size_in_bytes());
   }
+
+  // Label the buffer with the capture encoding *every* frame.  undistortImage
+  // replaces the message with BGR8 of the same byte size, so updating the
+  // encoding only when the buffer is resized would leave the next raw frame
+  // labelled bgr8 while its bytes are RGB (R/B channel swap).
+  m_image_msg->encoding = m_camera->get_pixel_format()->ros();
 
   // grab the image, pass image msg buffer to fill.
   // A dropped frame (empty/oversized payload, missing MJPEG SOI, decode
