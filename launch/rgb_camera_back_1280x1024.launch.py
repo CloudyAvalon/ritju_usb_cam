@@ -44,14 +44,16 @@ from launch_ros.descriptions import ComposableNode
 _LAUNCH_DIR = str(Path(__file__).resolve().parent)
 if _LAUNCH_DIR not in sys.path:
     sys.path.insert(0, _LAUNCH_DIR)
+from usb_cam_runtime_config import get_node_parameters
 from apriltag_config import apriltag_component
 from container_components import selected_components
 from video_stream_config import image_stream_component
 
 
 def _camera_container(context):
+    dynamic = get_node_parameters('rgb_camera_back')
     explicit_rate = LaunchConfiguration('framerate').perform(context).strip()
-    rate = float(explicit_rate) if explicit_rate else 10.0
+    rate = float(explicit_rate) if explicit_rate else float(dynamic.get('framerate', 10.0))
     if not math.isfinite(rate) or rate <= 0:
         raise ValueError('framerate must be finite and positive')
     width = int(LaunchConfiguration('image_width').perform(context))
@@ -59,29 +61,36 @@ def _camera_container(context):
     if width <= 0 or height <= 0:
         raise ValueError('image dimensions must be positive')
 
-    camera_node = ComposableNode(
-        package='usb_cam', plugin='usb_cam::UsbCamNode',
-        name='rgb_camera_back',
-        parameters=[LaunchConfiguration('params_file').perform(context),
-                    {'pub_compressed': False},
-                    {'image_width': width, 'image_height': height, 'framerate': rate}],
-        remappings=[('image_raw', 'rgb_camera_back/image_raw'),
-                    ('image_raw/compressed', 'rgb_camera_back/compressed'),
-                    ('image_raw/compressedDepth', 'rgb_camera_back/compressedDepth'),
-                    ('image_raw/theora', 'rgb_camera_back/image_raw/theora'),
-                    ('camera_info', 'rgb_camera_back/camera_info')],
-    )
     # Camera, recorder and charger detector share one container process: a
     # single launch entry, one process and one respawn policy cover them.  The
     # optional nodes are selected by USB_CAM_CONTAINER_COMPONENTS (camera,
     # camera+stream or camera+stream+apriltag).
     components = selected_components()
-    nodes = [camera_node]
-    if 'stream' in components:
-        nodes.append(image_stream_component())
-    if 'apriltag' in components:
-        nodes.append(apriltag_component())
     print(f'[usb_cam] back-camera container components: {"+".join(components)}')
+
+    # Build fresh ComposableNode objects for every container start.  launch_ros
+    # stores remappings in a generator, which is consumed by the first load;
+    # reusing the same descriptions after respawn silently drops the remaps and
+    # the camera publishes /image_raw.
+    def make_nodes():
+        camera_node = ComposableNode(
+            package='usb_cam', plugin='usb_cam::UsbCamNode',
+            name='rgb_camera_back',
+            parameters=[LaunchConfiguration('params_file').perform(context),
+                        {'pub_compressed': False}, dynamic,
+                        {'image_width': width, 'image_height': height, 'framerate': rate}],
+            remappings=[('image_raw', 'rgb_camera_back/image_raw'),
+                        ('image_raw/compressed', 'rgb_camera_back/compressed'),
+                        ('image_raw/compressedDepth', 'rgb_camera_back/compressedDepth'),
+                        ('image_raw/theora', 'rgb_camera_back/image_raw/theora'),
+                        ('camera_info', 'rgb_camera_back/camera_info')],
+        )
+        nodes = [camera_node]
+        if 'stream' in components:
+            nodes.append(image_stream_component())
+        if 'apriltag' in components:
+            nodes.append(apriltag_component())
+        return nodes
 
     container = ComposableNodeContainer(
         name='usb_cam_with_image_stream_container',
@@ -96,15 +105,17 @@ def _camera_container(context):
         # respawn keeps camera and recorder alive across USB dropouts.
         respawn=True, respawn_delay=10,
     )
-    load_nodes = LoadComposableNodes(
-        composable_node_descriptions=nodes,
-        target_container=container,
-    )
+    def load_nodes(context):
+        return [LoadComposableNodes(
+            composable_node_descriptions=make_nodes(),
+            target_container=container,
+        )]
+
     return [
         container,
         RegisterEventHandler(OnProcessStart(
             target_action=container,
-            on_start=[load_nodes],
+            on_start=[OpaqueFunction(function=load_nodes)],
         )),
     ]
 

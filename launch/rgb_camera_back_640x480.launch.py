@@ -44,7 +44,7 @@ from container_components import selected_components  # noqa: E402
 from video_stream_config import image_stream_component  # noqa: E402
 
 from launch import LaunchDescription  # noqa: E402
-from launch.actions import RegisterEventHandler  # noqa: E402
+from launch.actions import OpaqueFunction, RegisterEventHandler  # noqa: E402
 from launch.event_handlers import OnProcessStart  # noqa: E402
 from launch_ros.actions import ComposableNodeContainer, LoadComposableNodes  # noqa: E402
 from launch_ros.descriptions import ComposableNode  # noqa: E402
@@ -110,28 +110,48 @@ if camera_infos != None:
 #     # Add more Camera's here and they will automatically be launched below
 # )
 
+# Back-camera remappings are explicit here.  Do not rely only on
+# CameraConfig's auto-remappings: if it is missing/None (different pydantic
+# version, older installed copy) the node publishes /image_raw.
+BACK_REMAPPINGS = [
+    ('image_raw', 'rgb_camera_back/image_raw'),
+    ('image_raw/compressed', 'rgb_camera_back/compressed'),
+    ('image_raw/compressedDepth', 'rgb_camera_back/compressedDepth'),
+    ('image_raw/theora', 'rgb_camera_back/image_raw/theora'),
+    ('camera_info', 'rgb_camera_back/camera_info'),
+]
+
+
 def generate_launch_description():
     ld = LaunchDescription()
 
-    camera_nodes = [
-        ComposableNode(
-            package='usb_cam', plugin='usb_cam::UsbCamNode',
-            name=camera.name,
-            namespace=camera.namespace,
-            parameters=[str(camera.param_path)],
-            remappings=camera.remappings,
-        )
-        for camera in CAMERAS
-    ]
+    # Build fresh ComposableNode objects for every container start.  launch_ros
+    # stores remappings in a generator, which is consumed by the first load;
+    # reusing the same descriptions after respawn silently drops the remaps and
+    # the camera publishes /image_raw.
+    def make_camera_nodes():
+        camera_nodes = [
+            ComposableNode(
+                package='usb_cam', plugin='usb_cam::UsbCamNode',
+                name=camera.name,
+                namespace=camera.namespace,
+                parameters=[str(camera.param_path)],
+                remappings=BACK_REMAPPINGS,
+            )
+            for camera in CAMERAS
+        ]
+        if 'stream' in components:
+            camera_nodes.append(image_stream_component())
+        if 'apriltag' in components:
+            camera_nodes.append(apriltag_component())
+        return camera_nodes
+
+    print(f'[usb_cam] rgb_camera_back remappings: {BACK_REMAPPINGS}')
     # Camera, recorder and charger detector share one container process: a
     # single launch entry, one process and one respawn policy cover them.  The
     # optional nodes are selected by USB_CAM_CONTAINER_COMPONENTS (camera,
     # camera+stream or camera+stream+apriltag).
     components = selected_components()
-    if 'stream' in components:
-        camera_nodes.append(image_stream_component())
-    if 'apriltag' in components:
-        camera_nodes.append(apriltag_component())
     print(f'[usb_cam] back-camera container components: {"+".join(components)}')
 
     container = ComposableNodeContainer(
@@ -147,13 +167,15 @@ def generate_launch_description():
         # respawn keeps camera and recorder alive across USB dropouts.
         respawn=True, respawn_delay=10,
     )
-    load_nodes = LoadComposableNodes(
-        composable_node_descriptions=camera_nodes,
-        target_container=container,
-    )
+    def load_nodes(context):
+        return [LoadComposableNodes(
+            composable_node_descriptions=make_camera_nodes(),
+            target_container=container,
+        )]
+
     ld.add_action(container)
     ld.add_action(RegisterEventHandler(OnProcessStart(
         target_action=container,
-        on_start=[load_nodes],
+        on_start=[OpaqueFunction(function=load_nodes)],
     )))
     return ld
