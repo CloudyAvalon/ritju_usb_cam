@@ -95,3 +95,40 @@ If the actual topic is still `/image_raw`:
 
 `back_640x480.yaml` contains driver/format parameters only; topic names are
 controlled by the launch remappings, not by that YAML.
+
+## Why remappings disappeared after a restart
+
+`launch_ros.descriptions.ComposableNode` stores `remappings` as a **generator**
+(`normalize_remap_rules()` uses `yield from`).  The first
+`LoadComposableNodes` consumes that generator.
+
+The respawn handler used to reuse the same `ComposableNode` objects:
+
+```python
+container = ComposableNodeContainer(...)
+load_nodes = LoadComposableNodes(composable_node_descriptions=nodes, ...)
+OnProcessStart(target_action=container, on_start=[load_nodes])
+```
+
+The first process got the remaps; every respawned container got none, so the
+node published `/image_raw` again.
+
+Both back launches now rebuild the descriptions on every start:
+
+```python
+def make_nodes():
+    return [ComposableNode(..., remappings=BACK_REMAPPINGS)]
+
+def load_nodes(context):
+    return [LoadComposableNodes(
+        composable_node_descriptions=make_nodes(),
+        target_container=container,
+    )]
+
+OnProcessStart(target_action=container,
+               on_start=[OpaqueFunction(function=load_nodes)])
+```
+
+`OpaqueFunction` creates a new `LoadComposableNodes` action with fresh
+`ComposableNode` objects each time the container starts, so remappings are
+applied after every respawn.
