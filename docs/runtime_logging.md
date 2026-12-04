@@ -25,33 +25,46 @@ call in `try/catch` as a final guard.
 
 ### INFO_THROTTLE heartbeat
 
-Every 5 s (`usb_cam::kLogThrottleMs`) `update()` logs:
+The heartbeat runs in a **separate watchdog thread**, not in the capture
+callback, so it keeps printing even if the capture callback blocks inside
+`grab_image()` / GPU undistort. Every 5 s
+(`usb_cam::kLogThrottleMs`) it logs:
 
 ```text
-usb_cam heartbeat: captured=1234 bad=0 capturing=true no_frame=0.1s last_error=
+usb_cam heartbeat: captured=1234 bad=0 no_frame=0.1s capture_blocked=0.0s
 ```
 
 Fields:
 
 - `captured`: successful frames processed since startup;
 - `bad`: frames rejected by the sanity/decoder checks;
-- `capturing`: `UsbCam::is_capturing()`;
 - `no_frame`: seconds since the last successful frame;
-- `last_error`: last `last_frame_error()` (empty when healthy).
+- `capture_blocked`: how long the current `update()` has been inside
+  `take_and_send_image()` (0 when not in a capture).
 
-This runs even when no frame is published, so a healthy stream now produces a
-line every few seconds.
+If `capture_blocked > 10 s`, the watchdog logs a fatal message and exits the
+container so launch / manager can restart it.  This is the GPU-undistort /
+V4L2-hang guard.
 
-### No-frame warning
+### GPU stage logs
 
-If `no_frame > 5 s`, `update()` additionally logs `WARN_THROTTLE`:
+`gpuUndistort()` now logs one-time markers:
 
 ```text
-no frame for 6.2s: select timeout after 5s
+gpuUndistort: querying CUDA device count
+gpuUndistort: uploading maps
+gpuUndistort: uploading image
+gpuUndistort: remap
+gpuUndistort: download
 ```
 
-`select` itself has a 5 s timeout, so the first warning appears after roughly
-5–10 s of no data.
+If the last line before the heartbeat stops is `remap`/`download`, the hang is
+inside OpenCV CUDA, not in V4L2.  In that case disable GPU undistort for that
+camera:
+
+```yaml
+undistort_image_gpu: false
+```
 
 ## Interpretation
 
@@ -59,9 +72,10 @@ no frame for 6.2s: select timeout after 5s
 |---|---|
 | heartbeat with `captured` increasing | camera is producing frames |
 | heartbeat with `captured` frozen, `no_frame` growing | timer alive, device/pipeline not producing |
-| `no frame for ...: select timeout after 5s` | no V4L2 buffer completed |
+| heartbeat with `capture_blocked` growing to >10 s | capture callback is stuck (often GPU undistort) |
+| `gpuUndistort: remap/download` is the last log | GPU undistort is the hang point |
 | `capture loop exception: ...` | unexpected error caught; timer keeps running |
-| no heartbeat at all | timer is not running / node not loaded |
+| no heartbeat at all | timer not running / node not loaded / heartbeat thread not started |
 
 The heartbeat does not fix a stalled device; it makes the failure visible and
 keeps the timer alive.  If the camera is wedged, `frame_sanity`/manager restart
