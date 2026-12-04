@@ -43,16 +43,14 @@ from launch_ros.descriptions import ComposableNode
 _LAUNCH_DIR = str(Path(__file__).resolve().parent)
 if _LAUNCH_DIR not in sys.path:
     sys.path.insert(0, _LAUNCH_DIR)
-from usb_cam_runtime_config import get_node_parameters
 from apriltag_config import apriltag_component
 from container_components import selected_components
 from video_stream_config import image_stream_component
 
 
 def _camera_container(context):
-    dynamic = get_node_parameters('rgb_camera_back')
     explicit_rate = LaunchConfiguration('framerate').perform(context).strip()
-    rate = float(explicit_rate) if explicit_rate else float(dynamic.get('framerate', 10.0))
+    rate = float(explicit_rate) if explicit_rate else 10.0
     if not math.isfinite(rate) or rate <= 0:
         raise ValueError('framerate must be finite and positive')
     width = int(LaunchConfiguration('image_width').perform(context))
@@ -64,7 +62,7 @@ def _camera_container(context):
         package='usb_cam', plugin='usb_cam::UsbCamNode',
         name='rgb_camera_back',
         parameters=[LaunchConfiguration('params_file').perform(context),
-                    {'pub_compressed': False}, dynamic,
+                    {'pub_compressed': False},
                     {'image_width': width, 'image_height': height, 'framerate': rate}],
         remappings=[('image_raw', 'rgb_camera_back/image_raw'),
                     ('image_raw/compressed', 'rgb_camera_back/compressed'),
