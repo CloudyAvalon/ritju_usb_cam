@@ -20,6 +20,7 @@
 #   USB_CAM_VIRTUAL_WITHOUT_UNDISTORT=1 ./run_virtual_camera.sh
 #   USB_CAM_VIRTUAL_WIDTH=1280 USB_CAM_VIRTUAL_HEIGHT=1024 ./run_virtual_camera.sh
 #   USB_CAM_VIRTUAL_BAD_FRAME_EVERY=5 ./run_virtual_camera.sh   # frame-sanity test
+#   USB_CAM_VIRTUAL_SOLID=red ./run_virtual_camera.sh           # solid R/G/B frame
 #
 # Any extra arguments are forwarded to the node, e.g.
 #   ./run_virtual_camera.sh -p publish_rate:=5.0
@@ -31,48 +32,8 @@ set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
-# Non-interactive shells do not read ~/.bashrc: source ROS if ros2 is absent.
-if ! command -v ros2 >/dev/null 2>&1; then
-  for candidate in /opt/ros2_humble/install/setup.bash /opt/ros/humble/setup.bash \
-      /opt/ros/*/setup.bash; do
-    if [ -f "$candidate" ]; then
-      # ROS setup scripts dereference unset variables; relax `set -u` while
-      # sourcing them.
-      set +u
-      # shellcheck disable=SC1090
-      source "$candidate"
-      set -u
-      break
-    fi
-  done
-fi
-
-# GPU images keep some runtime libraries outside the ROS prefix (this image:
-# /opt/depends, /opt/opencv_lib, /opt/pcl_lib).  rclpy itself needs libspdlog
-# from /opt/depends/install/lib, so add the directories that exist.
-for lib_dir in ${USB_CAM_VIRTUAL_EXTRA_LIB_DIRS:-/opt/depends/install/lib /opt/opencv_lib/lib /opt/pcl_lib/lib}; do
-  if [ -d "$lib_dir" ]; then
-    case ":${LD_LIBRARY_PATH:-}:" in
-      *":$lib_dir:"*) ;;
-      *) export LD_LIBRARY_PATH="$lib_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
-    esac
-  fi
-done
-
-# Source the workspace overlay if usb_cam is not on the AMENT_PREFIX_PATH yet.
-if ! ros2 pkg prefix usb_cam >/dev/null 2>&1; then
-  probe=$script_dir
-  for _ in 1 2 3 4 5 6; do
-    probe=$(dirname "$probe")
-    if [ -f "$probe/install/setup.bash" ]; then
-      set +u
-      # shellcheck disable=SC1091
-      source "$probe/install/setup.bash"
-      set -u
-      break
-    fi
-  done
-fi
+# shellcheck source=env.sh
+source "$script_dir/env.sh"
 
 if ! ros2 pkg prefix usb_cam >/dev/null 2>&1; then
   echo "usb_cam 不在 ROS 环境里，请先构建并 source install/setup.bash" >&2
@@ -91,7 +52,10 @@ EOF
 fi
 
 frames=${USB_CAM_VIRTUAL_FRAMES:-$script_dir/frames}
-if [ -d "$frames" ] && compgen -G "$frames/*.jpg" >/dev/null; then
+if [ -n "${USB_CAM_VIRTUAL_SOLID:-}" ]; then
+  # Solid-colour mode ignores the frame directory entirely.
+  unset USB_CAM_VIRTUAL_FRAMES || true
+elif [ -d "$frames" ] && compgen -G "$frames/*.jpg" >/dev/null; then
   export USB_CAM_VIRTUAL_FRAMES=$frames
 else
   cat >&2 <<EOF

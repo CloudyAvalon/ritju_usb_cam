@@ -89,6 +89,7 @@ MJPEG 一致），启动脚本同时传 `av_device_format:=YUV422P`。手动运�
 | `USB_CAM_VIRTUAL_WITHOUT_UNDISTORT` | `0` | `1` = 关闭去畸变 |
 | `USB_CAM_VIRTUAL_FPS` | `10` | 上报给驱动/节点的帧率 |
 | `USB_CAM_VIRTUAL_BAD_FRAME_EVERY` | `0` | 每第 N 帧发送无 SOI 的坏载荷，用于测 `frame_sanity` 丢帧与连续坏帧重启 |
+| `USB_CAM_VIRTUAL_SOLID` | 空 | `red`/`green`/`blue`（或 `R,G,B` 三元组）：输出该纯色帧，忽略帧目录 |
 | `USB_CAM_VIRTUAL_MAX_FRAMES` | `300` | 最多加载的帧数（等间隔抽样） |
 | `USB_CAM_VIRTUAL_SHIM` | 自动查找 | 垫片 `.so` 路径 |
 | `USB_CAM_VIRTUAL_EXTRA_LIB_DIRS` | `/opt/depends/install/lib /opt/opencv_lib/lib /opt/pcl_lib/lib` | 追加到 `LD_LIBRARY_PATH` 的第三方库目录 |
@@ -108,6 +109,68 @@ USB_CAM_VIRTUAL_BAD_FRAME_EVERY=5 ./run_virtual_camera.sh
 # 追加节点参数
 ./run_virtual_camera.sh -p publish_rate:=5.0
 ```
+
+## 自动化测试场景
+
+两个场景脚本都需要先 `source install/setup.bash`（脚本内部也会自动 source），
+运行环境需要 `numpy`（ROS 2 自带即可）。
+
+### 场景 1：纯色 R/G/B 通道校验
+
+```bash
+./scenario_channel_order.sh
+```
+
+对 `undistort=on` 和 `undistort=off` 各跑三次（红、绿、蓝纯色帧），每次启动真实
+节点并订阅 `/rgb_camera_back/image_raw`，**按消息 `encoding` 解码字节**后检查
+中心区域的 RGB 中位数：主通道必须接近 255、其余通道接近 0，且 `encoding` 必须
+分别是 `bgr8`（去畸变后）和 `rgb8`（不去畸变）。正常代码输出：
+
+```text
+  [PASS] undistort=on  red   encoding=bgr8  rgb=(255, 0, 0)     frames=5
+  [PASS] undistort=on  green encoding=bgr8  rgb=(0, 255, 0)     frames=5
+  [PASS] undistort=on  blue  encoding=bgr8  rgb=(0, 0, 255)     frames=5
+  [PASS] undistort=off red   encoding=rgb8  rgb=(255, 0, 0)     frames=5
+  ...
+RESULT: PASS
+```
+
+### 场景 2：复现历史提交里的去畸变 R/B 通道错误
+
+```bash
+./scenario_historical_rgb_bug.sh
+```
+
+脚本会：
+
+1. 把 `src/usb_cam_node.cpp` 临时改回 **commit `7be554d`（修正颜色通道）之前**的
+   写法（`patches/reintroduce_color_channel_bug.patch`：把 `encoding` 赋值放回
+   `if (data.size() != ...)` 块内），重新编译；
+2. 跑场景 1 的通道测试（`--undistort on`），**要求它失败**——此时红帧会被解码成
+   `(0, 0, 255)`、蓝帧变成 `(255, 0, 0)`（绿帧不受 R/B 交换影响，仍通过）；
+3. `git checkout` 恢复源码并重新编译，**要求测试通过**。
+
+退出时通过 `trap` 保证源码被还原并重新编译（前提：脚本运行前
+`src/usb_cam_node.cpp` 没有本地改动，否则脚本会直接拒绝执行）。脚本会自动定位
+git 仓库**上层**的 colcon 工作区根并构建到 `install/`，不会污染包目录。
+
+实测输出（历史代码 → 固定代码）：
+
+```text
+== 2/3 run the channel test on the historical code (it must fail)
+  [FAIL] undistort=on  red   encoding=bgr8  last_rgb=(0, 0, 255)     frames=5
+  [PASS] undistort=on  green encoding=bgr8  last_rgb=(0, 255, 0)     frames=5
+  [FAIL] undistort=on  blue  encoding=bgr8  last_rgb=(255, 0, 0)     frames=5
+RESULT: FAIL
+[expected] channel test failed with exit code 1: bug reproduced
+...
+RESULT: PASS - historical R/B swap reproduced and the fixed code passes
+```
+
+历史 bug 的机制：旧代码只在缓冲区尺寸变化时才写 `encoding`（`rgb8`）。去畸变
+那一帧会被 `undistortImage()` 替换成 `bgr8` 的消息，于是从第二帧开始：字节是
+`get_image()` 填入的 RGB，而 `encoding` 仍是 `bgr8`，消费者按 BGR 解读就得到
+红蓝互换的图像。
 
 ## 覆盖范围与限制
 

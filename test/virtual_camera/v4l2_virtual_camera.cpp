@@ -306,6 +306,49 @@ void resize_rgb(const std::vector<uint8_t> & source, int source_width, int sourc
   }
 }
 
+bool parse_solid_colour(const std::string & value, uint8_t * rgb)
+{
+  std::string lowered = value;
+  std::transform(lowered.begin(), lowered.end(), lowered.begin(),
+    [](unsigned char character) {return static_cast<char>(std::tolower(character));});
+  if (lowered == "r" || lowered == "red") {
+    rgb[0] = 255; rgb[1] = 0; rgb[2] = 0;
+    return true;
+  }
+  if (lowered == "g" || lowered == "green") {
+    rgb[0] = 0; rgb[1] = 255; rgb[2] = 0;
+    return true;
+  }
+  if (lowered == "b" || lowered == "blue") {
+    rgb[0] = 0; rgb[1] = 0; rgb[2] = 255;
+    return true;
+  }
+  int red = 0;
+  int green = 0;
+  int blue = 0;
+  if (std::sscanf(lowered.c_str(), "%d,%d,%d", &red, &green, &blue) == 3) {
+    rgb[0] = static_cast<uint8_t>(std::clamp(red, 0, 255));
+    rgb[1] = static_cast<uint8_t>(std::clamp(green, 0, 255));
+    rgb[2] = static_cast<uint8_t>(std::clamp(blue, 0, 255));
+    return true;
+  }
+  return false;
+}
+
+void render_solid(int width, int height, const uint8_t * rgb,
+  std::vector<uint8_t> * image)
+{
+  image->assign(static_cast<size_t>(width) * height * 3u, 0);
+  for (int y = 0; y < height; ++y) {
+    for (int x = 0; x < width; ++x) {
+      uint8_t * pixel = image->data() + (static_cast<size_t>(y) * width + x) * 3u;
+      pixel[0] = rgb[0];
+      pixel[1] = rgb[1];
+      pixel[2] = rgb[2];
+    }
+  }
+}
+
 // Fallback pattern used when no frame directory is configured: eight colour
 // bars with a vertical brightness ramp.
 void render_test_pattern(int width, int height, std::vector<uint8_t> * rgb)
@@ -463,15 +506,31 @@ private:
     const long max_frames = std::max(env_long("USB_CAM_VIRTUAL_MAX_FRAMES", 300), 1L);
     const std::string frames_dir = env_string("USB_CAM_VIRTUAL_FRAMES", "");
 
-    load_frames(frames_dir, static_cast<size_t>(max_frames));
-    if (frames_source_.empty()) {
-      log_line("no frames in '%s'; falling back to the built-in test pattern",
-        frames_dir.empty() ? "<unset>" : frames_dir.c_str());
-      width_ = 640;
-      height_ = 480;
+    const std::string solid = env_string("USB_CAM_VIRTUAL_SOLID", "");
+    if (!solid.empty()) {
+      solid_mode_ = parse_solid_colour(solid, solid_rgb_);
+      if (!solid_mode_) {
+        log_line("cannot parse USB_CAM_VIRTUAL_SOLID='%s'; using the frame directory",
+          solid.c_str());
+      }
+    }
+    if (solid_mode_) {
+      log_line("solid colour mode: R=%u G=%u B=%u (frames directory ignored)",
+        solid_rgb_[0], solid_rgb_[1], solid_rgb_[2]);
     } else {
+      load_frames(frames_dir, static_cast<size_t>(max_frames));
+    }
+    if (!frames_source_.empty()) {
       width_ = frames_source_.front().width;
       height_ = frames_source_.front().height;
+    } else {
+      if (!solid_mode_) {
+        log_line("no frames in '%s'; falling back to the built-in test pattern",
+          frames_dir.empty() ? "<unset>" : frames_dir.c_str());
+      }
+      // Solid mode: S_FMT supplies the geometry before any frame is built.
+      width_ = 640;
+      height_ = 480;
     }
     update_sizeimage();
     log_line("device=%s fps=%u bad_every=%d frames=%zu (%dx%d) sizeimage=%u",
@@ -550,7 +609,15 @@ private:
     height_ = height;
     frames_.clear();
 
-    if (frames_source_.empty()) {
+    if (solid_mode_) {
+      std::vector<uint8_t> rgb;
+      render_solid(width, height, solid_rgb_, &rgb);
+      std::vector<uint8_t> jpeg;
+      if (!encode_jpeg(rgb, width, height, 92, &jpeg)) {
+        return false;
+      }
+      frames_.push_back(std::move(jpeg));
+    } else if (frames_source_.empty()) {
       std::vector<uint8_t> rgb;
       render_test_pattern(width, height, &rgb);
       std::vector<uint8_t> jpeg;
@@ -973,6 +1040,8 @@ private:
 
   std::vector<SourceFrame> frames_source_;
   std::vector<std::vector<uint8_t>> frames_;
+  bool solid_mode_ = false;
+  uint8_t solid_rgb_[3] = {255, 0, 0};
   std::vector<uint8_t> bad_payload_;
 
   int width_ = 640;
