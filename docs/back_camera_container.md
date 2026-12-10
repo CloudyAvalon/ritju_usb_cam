@@ -132,3 +132,6 @@ OnProcessStart(target_action=container,
 `OpaqueFunction` creates a new `LoadComposableNodes` action with fresh
 `ComposableNode` objects each time the container starts, so remappings are
 applied after every respawn.
+
+Front/left/right use the same container layout; see
+[multi_camera_container.md](multi_camera_container.md).

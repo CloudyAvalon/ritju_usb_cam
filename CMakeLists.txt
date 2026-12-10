@@ -100,6 +100,13 @@ if(BUILD_TESTING)
     test/test_sizeimage_guard.cpp)
   target_link_libraries(test_sizeimage_guard
     ${PROJECT_NAME} m stdc++)
+  # image_record.yaml -> ImageStreamNode parameter mapping (pure python).
+  find_package(ament_cmake_pytest QUIET)
+  if(ament_cmake_pytest_FOUND)
+    ament_add_pytest_test(test_image_record_config
+      test/test_image_record_config.py
+      TIMEOUT 60)
+  endif()
   if(INTEGRATION_TESTS)
     ament_add_gtest(test_usb_cam_lib
       test/test_usb_cam_lib.cpp)
