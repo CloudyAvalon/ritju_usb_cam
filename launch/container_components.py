@@ -13,6 +13,12 @@ is mandatory: without it the container would not publish any image.
 Keeping the three nodes in one container is the deployed layout, but the
 recorder and the charger detector are optional on robots that do not need
 them; this switch avoids starting nodes that would just idle.
+
+The multi-camera launch (``camera.launch.py``, front/left/right) shares the
+same environment variable but has no AprilTag node.  It passes
+``allowed=('camera', 'stream')``: an ``apriltag`` token inherited from the
+global robot environment is ignored with a warning instead of aborting the
+whole camera group.
 """
 
 import os
@@ -30,11 +36,14 @@ _ALIASES = {
 }
 
 
-def selected_components(raw=None):
+def selected_components(raw=None, allowed=None):
     """Return the enabled components in canonical order.
 
     Args:
         raw: explicit value (mainly for tests); defaults to the environment.
+        allowed: components this launch can host.  Tokens outside it (e.g.
+            ``apriltag`` in the multi-camera launch) are ignored with a warning
+            so a global environment value does not break the launch group.
 
     Raises:
         ValueError: empty value, unknown token, or missing ``camera``.
@@ -52,6 +61,11 @@ def selected_components(raw=None):
             raise ValueError(
                 f'{ENV_NAME}={value!r}: unknown component {token!r}; expected a '
                 f'combination of {", ".join(_ORDER)}')
+        if allowed is not None and component not in allowed:
+            print(
+                f'[usb_cam] ignoring component {component!r}: not available in this '
+                f'launch (allowed: {", ".join(allowed)})')
+            continue
         selected.add(component)
 
     if 'camera' not in selected:

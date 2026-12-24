@@ -30,7 +30,26 @@
 # ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 # POSSIBILITY OF SUCH DAMAGE.
 
-import argparse
+"""Multi-camera launch: one composable container per camera.
+
+Each camera from the ``CAMERAS`` environment variable gets its own
+``component_container_mt`` hosting
+
+* ``usb_cam::UsbCamNode`` (mandatory), and
+* ``cpp_video_stream::ImageStreamNode`` (optional, selected by
+  ``USB_CAM_CONTAINER_COMPONENTS``, parameters from ``image_record.yaml``).
+
+The container, component loading and recording logic is shared with the
+back-camera launches through ``fused_camera_container.py``.
+
+Optional launch arguments (all default empty = no override; non-empty values
+apply to every camera): ``usb_cam_params_file`` (single-camera debugging),
+``usb_cam_image_width``, ``usb_cam_image_height``, ``usb_cam_framerate``.
+The ``usb_cam_`` prefix avoids collisions with the global launch
+configurations of other launches (e.g. ``params_file``) in a bringup file.
+"""
+
+import json
 import os
 from pathlib import Path  # noqa: E402
 import sys
@@ -40,12 +59,25 @@ dir_path = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(dir_path)
 
 from camera_config import CameraConfig, USB_CAM_DIR  # noqa: E402
+from container_components import selected_components  # noqa: E402
+from fused_camera_container import (  # noqa: E402
+    CameraSpec,
+    announce_cameras,
+    camera_container_actions,
+    independent_recorder_actions,
+    parameter_overrides_from_launch_args,
+    record_environment_actions,
+    resolve_recording_plan,
+)
 
 from launch import LaunchDescription  # noqa: E402
-from launch.actions import GroupAction  # noqa: E402
-from launch_ros.actions import Node  # noqa: E402
+from launch.actions import DeclareLaunchArgument, OpaqueFunction  # noqa: E402
+from launch.substitutions import LaunchConfiguration  # noqa: E402
 
-import json
+# Cameras hosted by this launch: AprilTag only exists in the back-camera stack.
+ALLOWED_COMPONENTS = ('camera', 'stream')
+
+
 def parse_cameras():
     # 从环境变量获取CAMERAS值
     cameras_str = os.getenv('CAMERAS')
@@ -53,30 +85,31 @@ def parse_cameras():
     if not cameras_str:
         print("错误：CAMERAS环境变量未设置")
         return None
-    
+
     # 去除可能的单引号包裹
     if cameras_str and cameras_str.startswith("'") and cameras_str.endswith("'"):
         cameras_str = cameras_str[1:-1]
-    
+
     # 解析JSON字符串
     try:
         # 解析JSON
         cameras_data = json.loads(cameras_str)
-        
+
         # 验证数据结构
         if not isinstance(cameras_data, list):
             print("错误：CAMERAS不是一个列表")
             return None
-            
+
         for camera in cameras_data:
             if not all(key in camera for key in ['name', 'config_file']):
                 print(f"错误：相机配置缺少必要字段 - {camera}")
                 return None
-                
+
         return cameras_data
     except json.JSONDecodeError as e:
         print(f"JSON解析错误: {e}")
         return None
+
 
 CAMERAS = []
 # print(f"USB_CAM_DIR: {USB_CAM_DIR}")
@@ -90,7 +123,7 @@ if camera_infos != None:
 
     for i in range(len(camera_infos)):
     # for i in range(0,2):
-        CAMERAS.append( 
+        CAMERAS.append(
             CameraConfig(
                 name=camera_infos[i]["name"],
                 param_path=Path('/map/config/usb_cam', camera_infos[i]["config_file"])
@@ -105,27 +138,43 @@ if camera_infos != None:
 #     # Add more Camera's here and they will automatically be launched below
 # )
 
-def generate_launch_description():
-    ld = LaunchDescription()
 
-    parser = argparse.ArgumentParser(description='usb_cam demo')
-    parser.add_argument('-n', '--node-name', dest='node_name', type=str,
-                        help='name for device', default='usb_cam')
+def _launch_setup(context):
+    components = selected_components(allowed=ALLOWED_COMPONENTS)
+    launch_overrides = parameter_overrides_from_launch_args(context)
+    params_file_arg = LaunchConfiguration('usb_cam_params_file').perform(context).strip()
+    if params_file_arg and not Path(params_file_arg).is_file():
+        raise FileNotFoundError(f'camera parameter file not found: {params_file_arg}')
 
-    camera_nodes = [
-        Node(
-            package='usb_cam', executable='usb_cam_node_exe', output='screen',
+    cameras = []
+    for camera in CAMERAS:
+        cameras.append(CameraSpec(
             name=camera.name,
-            namespace=camera.namespace,
-            parameters=[camera.param_path],
-            remappings=camera.remappings,
-            respawn=True,
-            respawn_delay=15,
-        )
-        for camera in CAMERAS
-    ]
+            param_file=params_file_arg or str(camera.param_path),
+            namespace=camera.namespace or '',
+            remappings=tuple(camera.remappings or ()),
+            parameter_overrides=(launch_overrides,) if launch_overrides else (),
+        ))
+    announce_cameras(cameras, components)
 
-    camera_group = GroupAction(camera_nodes)
+    recorder_params, recorder_modes = resolve_recording_plan(cameras, components)
 
-    ld.add_action(camera_group)
-    return ld
+    actions = []
+    if 'stream' in components:
+        actions.extend(record_environment_actions())
+    for camera in cameras:
+        actions.extend(camera_container_actions(
+            camera, components, recorder_params, recorder_modes))
+    actions.extend(independent_recorder_actions(
+        cameras, components, recorder_params, recorder_modes))
+    return actions
+
+
+def generate_launch_description():
+    return LaunchDescription([
+        DeclareLaunchArgument('usb_cam_params_file', default_value=''),
+        DeclareLaunchArgument('usb_cam_image_width', default_value=''),
+        DeclareLaunchArgument('usb_cam_image_height', default_value=''),
+        DeclareLaunchArgument('usb_cam_framerate', default_value=''),
+        OpaqueFunction(function=_launch_setup),
+    ])

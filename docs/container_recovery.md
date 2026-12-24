@@ -43,8 +43,8 @@ The last line is the launch respawn about 10 s later.  Each respawn is
 followed by
 
 ```text
-[usb_cam_with_image_stream_container]: Load Library: .../libusb_cam_node.so
-[usb_cam_with_image_stream_container]: Instantiate class: ...UsbCamNode
+[fused_usbcam_back]: Load Library: .../libusb_cam_node.so
+[fused_usbcam_back]: Instantiate class: ...UsbCamNode
 ```
 
 because the launches no longer rely on `ComposableNodeContainer`'s one-shot
