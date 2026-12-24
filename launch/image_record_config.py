@@ -307,6 +307,28 @@ def default_record_environment(environ=None):
     return defaults
 
 
+def camera_suffix(camera_name):
+    """Short camera suffix used in ROS node names (rgb_camera_front -> front)."""
+    name = str(camera_name)
+    prefix = 'rgb_camera_'
+    return name[len(prefix):] if name.startswith(prefix) else name
+
+
+def camera_node_name(camera_name):
+    """ROS node name of the usb_cam node inside the fused container."""
+    return f'fused_rgb_cam_{camera_suffix(camera_name)}'
+
+
+def container_name(camera_name):
+    """ROS node name of the fused component container."""
+    return f'fused_usbcam_{camera_suffix(camera_name)}'
+
+
+def recorder_node_name(camera_name):
+    """ROS node name of the cpp_video_stream recorder."""
+    return f'fused_img_stream_{camera_suffix(camera_name)}'
+
+
 def _normalize_topic(topic):
     """Return a root-relative topic name (leading slash, no trailing slash)."""
     text = str(topic).strip()
@@ -455,7 +477,7 @@ def recorder_component(camera_name, parameters):
     return ComposableNode(
         package='cpp_video_stream',
         plugin='ImageStreamNode',
-        name=f'cpp_image_stream_node_{camera_name}',
+        name=recorder_node_name(camera_name),
         parameters=[dict(parameters)],
     )
 
@@ -471,7 +493,7 @@ def recorder_node(camera_name, parameters):
     return Node(
         package='cpp_video_stream',
         executable='image_stream_node',
-        name=f'cpp_image_stream_node_{camera_name}',
+        name=recorder_node_name(camera_name),
         parameters=[dict(parameters)],
         output='screen',
         respawn=True,

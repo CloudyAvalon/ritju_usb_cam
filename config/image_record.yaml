@@ -27,19 +27,21 @@
           record_topic: /rgb_camera_front/compressed
           stream_name: camera1
           stream_enable_topic: /camera1/stream_enable
-          video_dir: /data/camera1/videos_cpp
+          video_dir: /video_data/camera1/videos_cpp
+          video_width: 640
+          video_height: 480
         - name: rgb_camera_left
           record_topic: /rgb_camera_left/compressed
           stream_name: camera4
           stream_enable_topic: /rgb_camera_left/stream_enable
-          video_dir: /data/camera_left/videos_cpp
+          video_dir: /video_data/camera_left/videos_cpp
           video_width: 424
           video_height: 240
         - name: rgb_camera_right
           record_topic: /rgb_camera_right/compressed
           stream_name: camera5
           stream_enable_topic: /rgb_camera_right/stream_enable
-          video_dir: /data/camera_right/videos_cpp
+          video_dir: /video_data/camera_right/videos_cpp
           video_width: 424
           video_height: 240
         - name: rgb_camera_back

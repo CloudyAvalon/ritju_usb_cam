@@ -1,24 +1,27 @@
 # Back-camera composable container: component selection
 
 `rgb_camera_back_640x480.launch.py` and `rgb_camera_back_1280x1024.launch.py`
-start one `component_container_mt` named
-`usb_cam_with_image_stream_container_rgb_camera_back`.
+start one `component_container_mt` named `fused_usbcam_back`.
 Both files are thin wrappers around `launch/back_camera_container.py`
 (`generate_back_camera_launch`) and only pass the default parameter file
 (`back_640x480.yaml` / `back_1280x1024.yaml`); the container, component
 loading, recording parameters and fusion rules live in the shared
 `launch/fused_camera_container.py` (also used by `camera.launch.py`).
 
-All launch arguments (`params_file`, `image_width`, `image_height`,
-`framerate`) default to empty: an empty `params_file` falls back to the
-wrapper's resolution default, and empty geometry/framerate values are taken
-from the parameter file.  Non-empty values override the parameter file.
+All launch arguments (`usb_cam_params_file`, `usb_cam_image_width`,
+`usb_cam_image_height`, `usb_cam_framerate`) default to empty: an empty
+`usb_cam_params_file` falls back to the wrapper's resolution default, and empty
+geometry/framerate values are taken from the parameter file.  Non-empty values
+override the parameter file.  The `usb_cam_` prefix is required because ROS 2
+launch configurations are global: generic names such as `params_file` are
+already set by sibling launches in the bringup file and would leak into this
+launch.
 Besides `usb_cam::UsbCamNode` it can host two optional nodes:
 
 | component | node | provided by |
 |---|---|---|
-| `camera` (mandatory) | `rgb_camera_back` | `usb_cam` |
-| `stream` (optional) | `cpp_image_stream_node_rgb_camera_back` | `cpp_video_stream` |
+| `camera` (mandatory) | `fused_rgb_cam_back` | `usb_cam` |
+| `stream` (optional) | `fused_img_stream_back` | `cpp_video_stream` |
 | `apriltag` (optional) | `apriltag_double_node` | `apriltag_ros` |
 
 The mix is selected by the environment variable
@@ -100,9 +103,10 @@ seeded from the package default on first start (see
 - `disk_usage_threshold` precedence: `image_record.yaml` entry value, else the
   `DISK_USAGE_THRESHOLD` environment variable, else 85.0.
 
-The recorder node name is `cpp_image_stream_node_rgb_camera_back` (same
-convention as the multi-camera launch; previously it was
-`cpp_image_stream_node_back`).
+Node names: container `fused_usbcam_back`, camera `fused_rgb_cam_back`, recorder
+`fused_img_stream_back` (short suffix form `back` derived from the camera name
+`rgb_camera_back`; topics still use the `/rgb_camera_back/...` namespace and
+`image_record.yaml` still keys on `rgb_camera_back`).
 
 `record_topic` also follows the multi-camera fusion rules: a topic the back
 camera publishes is fused into the container; a topic under
@@ -154,7 +158,7 @@ If the actual topic is still `/image_raw`:
    `/capella` copy of the launch;
 2. compare `ros2 pkg prefix usb_cam` in the manager environment with the shell;
 3. check the node's topics with
-   `ros2 node info /rgb_camera_back` (it should list
+   `ros2 node info /fused_rgb_cam_back` (it should list
    `/rgb_camera_back/image_raw`, not `/image_raw`).
 
 `back_640x480.yaml` contains driver/format parameters only; topic names are

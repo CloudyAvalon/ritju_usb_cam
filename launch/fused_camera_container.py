@@ -42,7 +42,9 @@ if _LAUNCH_DIR not in sys.path:
 from image_record_config import (  # noqa: E402
     MODE_FUSED,
     MODE_INDEPENDENT,
+    camera_node_name,
     classify_record_topic,
+    container_name,
     default_record_environment,
     ensure_recorder_package,
     extract_publication_overrides,
@@ -68,9 +70,6 @@ class CameraSpec:
     parameter_overrides: tuple = ()
 
 
-def container_name(camera_name):
-    """Container name for one camera."""
-    return f'usb_cam_with_image_stream_container_{camera_name}'
 
 
 def announce_cameras(cameras, components):
@@ -116,12 +115,14 @@ def parameter_overrides_from_launch_args(context):
 
     Empty launch arguments mean "no override"; non-empty values are validated
     and returned as a dictionary (``image_width``, ``image_height``,
-    ``framerate``).
+    ``framerate``).  The launch configurations use the ``usb_cam_`` prefix
+    because ROS 2 launch configurations are global and generic names like
+    ``params_file`` collide with sibling launches of a bringup file.
     """
     overrides = {}
-    width = LaunchConfiguration('image_width').perform(context).strip()
-    height = LaunchConfiguration('image_height').perform(context).strip()
-    rate = LaunchConfiguration('framerate').perform(context).strip()
+    width = LaunchConfiguration('usb_cam_image_width').perform(context).strip()
+    height = LaunchConfiguration('usb_cam_image_height').perform(context).strip()
+    rate = LaunchConfiguration('usb_cam_framerate').perform(context).strip()
     if width:
         overrides['image_width'] = _parse_positive_int(width, 'image_width')
     if height:
@@ -196,7 +197,7 @@ def camera_container_actions(camera, components, recorder_params, recorder_modes
         nodes = [
             ComposableNode(
                 package='usb_cam', plugin='usb_cam::UsbCamNode',
-                name=camera.name,
+                name=camera_node_name(camera.name),
                 namespace=namespace,
                 parameters=[camera.param_file] + [
                     dict(overrides) for overrides in camera.parameter_overrides],

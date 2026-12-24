@@ -14,15 +14,19 @@ entry and one respawn policy — the same layout as the back camera
 
 | item | value |
 |---|---|
-| container name | `usb_cam_with_image_stream_container_<camera name>` |
-| camera component | `usb_cam::UsbCamNode`, name = `CAMERAS` entry name |
-| recorder component | `cpp_video_stream::ImageStreamNode`, name = `cpp_image_stream_node_<camera name>` |
+| container name | `fused_usbcam_<camera suffix>` (e.g. `fused_usbcam_front`) |
+| camera component | `usb_cam::UsbCamNode`, name = `fused_rgb_cam_<camera suffix>` (e.g. `fused_rgb_cam_front`) |
+| recorder component | `cpp_video_stream::ImageStreamNode`, name = `fused_img_stream_<camera suffix>` (e.g. `fused_img_stream_front`) |
 | respawn | `respawn=True, respawn_delay=10` |
 | component loading | empty description list + `OnProcessStart` → `LoadComposableNodes` |
 
 The containers start with an empty `composable_node_descriptions` list and load
 their components from an `OnProcessStart` handler that rebuilds the
-`ComposableNode` objects on every start.  `launch_ros` keeps remappings in a
+`ComposableNode` objects on every start.
+
+The node-name suffix is the camera identity with the `rgb_camera_` prefix
+removed (`rgb_camera_front` → `front`).  Topic names and `image_record.yaml`
+keys keep using the full camera name (`rgb_camera_front`, `/rgb_camera_front/...`).  `launch_ros` keeps remappings in a
 generator, so reusing the descriptions after a respawn would silently drop the
 topic remappings (the back-camera launches use the same fix).
 
@@ -49,10 +53,15 @@ back-camera launches (all default to empty = no override):
 
 | argument | effect when non-empty |
 |---|---|
-| `params_file` | use this camera parameter file for **every** camera (single-camera debugging only) |
-| `image_width` | `image_width` parameter override for every camera |
-| `image_height` | `image_height` parameter override for every camera |
-| `framerate` | `framerate` parameter override for every camera |
+| `usb_cam_params_file` | use this camera parameter file for **every** camera (single-camera debugging only) |
+| `usb_cam_image_width` | `image_width` parameter override for every camera |
+| `usb_cam_image_height` | `image_height` parameter override for every camera |
+| `usb_cam_framerate` | `framerate` parameter override for every camera |
+
+The `usb_cam_` prefix is required because ROS 2 launch configurations are
+global (not scoped per included launch file): a generic `params_file` argument
+would pick up the value set by sibling launches in the bringup file and every
+camera would load an unrelated parameter file.
 
 ## Recording parameters (`image_record.yaml`)
 
@@ -131,7 +140,7 @@ the subscription are namespace-independent.
 | topic under another prefix, e.g. `/aurora_left/rgb/image_raw` | produced elsewhere | **independent** recorder process |
 
 A fused recorder is the `cpp_video_stream::ImageStreamNode` component inside
-`usb_cam_with_image_stream_container_<name>`.  An independent recorder is a
+`fused_usbcam_<camera suffix>`.  An independent recorder is a
 standalone `image_stream_node` process (same node name, `respawn=True,
 respawn_delay=60`) started by the same launch file: it is not part of the camera
 container, so a camera restart does not restart it (and vice versa).

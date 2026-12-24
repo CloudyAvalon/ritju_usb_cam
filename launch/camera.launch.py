@@ -43,8 +43,10 @@ The container, component loading and recording logic is shared with the
 back-camera launches through ``fused_camera_container.py``.
 
 Optional launch arguments (all default empty = no override; non-empty values
-apply to every camera; ``params_file`` is intended for single-camera
-debugging): ``params_file``, ``image_width``, ``image_height``, ``framerate``.
+apply to every camera): ``usb_cam_params_file`` (single-camera debugging),
+``usb_cam_image_width``, ``usb_cam_image_height``, ``usb_cam_framerate``.
+The ``usb_cam_`` prefix avoids collisions with the global launch
+configurations of other launches (e.g. ``params_file``) in a bringup file.
 """
 
 import json
@@ -140,7 +142,7 @@ if camera_infos != None:
 def _launch_setup(context):
     components = selected_components(allowed=ALLOWED_COMPONENTS)
     launch_overrides = parameter_overrides_from_launch_args(context)
-    params_file_arg = LaunchConfiguration('params_file').perform(context).strip()
+    params_file_arg = LaunchConfiguration('usb_cam_params_file').perform(context).strip()
     if params_file_arg and not Path(params_file_arg).is_file():
         raise FileNotFoundError(f'camera parameter file not found: {params_file_arg}')
 
@@ -170,9 +172,9 @@ def _launch_setup(context):
 
 def generate_launch_description():
     return LaunchDescription([
-        DeclareLaunchArgument('params_file', default_value=''),
-        DeclareLaunchArgument('image_width', default_value=''),
-        DeclareLaunchArgument('image_height', default_value=''),
-        DeclareLaunchArgument('framerate', default_value=''),
+        DeclareLaunchArgument('usb_cam_params_file', default_value=''),
+        DeclareLaunchArgument('usb_cam_image_width', default_value=''),
+        DeclareLaunchArgument('usb_cam_image_height', default_value=''),
+        DeclareLaunchArgument('usb_cam_framerate', default_value=''),
         OpaqueFunction(function=_launch_setup),
     ])

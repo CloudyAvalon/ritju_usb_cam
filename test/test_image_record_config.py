@@ -291,6 +291,16 @@ def test_seed_falls_back_to_package_default(tmp_path, monkeypatch):
     assert not deployed.exists()
 
 
+def test_fused_node_names():
+    assert irc.camera_suffix('rgb_camera_front') == 'front'
+    assert irc.camera_suffix('rgb_camera_back') == 'back'
+    assert irc.camera_suffix('front') == 'front'
+    assert irc.camera_node_name('rgb_camera_front') == 'fused_rgb_cam_front'
+    assert irc.camera_node_name('rgb_camera_back') == 'fused_rgb_cam_back'
+    assert irc.container_name('rgb_camera_left') == 'fused_usbcam_left'
+    assert irc.recorder_node_name('rgb_camera_right') == 'fused_img_stream_right'
+
+
 def test_shipped_config_matches_deployment():
     # Structural check only: stream identities are deployment data that may be
     # tuned in image_record.yaml without touching the launch code.

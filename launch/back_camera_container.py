@@ -79,7 +79,7 @@ BACK_REMAPPINGS = [
 
 
 def _resolve_back_container(context, params_file_default):
-    params_file = LaunchConfiguration('params_file').perform(context).strip()
+    params_file = LaunchConfiguration('usb_cam_params_file').perform(context).strip()
     if not params_file:
         params_file = params_file_default
     if not Path(params_file).is_file():
@@ -125,9 +125,9 @@ def generate_back_camera_launch(params_file_default):
         return _resolve_back_container(context, params_file_default)
 
     return LaunchDescription([
-        DeclareLaunchArgument('params_file', default_value=''),
-        DeclareLaunchArgument('image_width', default_value=''),
-        DeclareLaunchArgument('image_height', default_value=''),
-        DeclareLaunchArgument('framerate', default_value=''),
+        DeclareLaunchArgument('usb_cam_params_file', default_value=''),
+        DeclareLaunchArgument('usb_cam_image_width', default_value=''),
+        DeclareLaunchArgument('usb_cam_image_height', default_value=''),
+        DeclareLaunchArgument('usb_cam_framerate', default_value=''),
         OpaqueFunction(function=_container),
     ])
