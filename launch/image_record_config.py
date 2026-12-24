@@ -29,9 +29,8 @@ copied there so every robot has an editable, persistent copy:
               video_width: 640        # optional
               video_height: 480       # optional
               is_compressed_image: true   # optional, inferred from the topic
-              disk_usage_threshold: 99.5  # optional
+              disk_usage_threshold: 85.0  # optional; else env DISK_USAGE_THRESHOLD / 85.0
 
-``USB_CAM_IMAGE_RECORD_CONFIG`` overrides the path (and disables the seeding).
 If ``/map`` is missing or read-only the package default is used with a warning,
 so a camera problem cannot take the camera group down.
 
@@ -49,8 +48,14 @@ depends on ``record_topic``:
 * topic belongs to another prefix (produced elsewhere) -> the recorder runs as
   an independent process next to the camera.
 
-The container timezone is not part of this file: set the ``TZ`` environment
-variable outside the launch (deployment/container environment).
+The container timezone is not part of this file: the launch passes the external
+``TZ`` through and defaults it to ``Asia/Shanghai`` when unset.  Likewise
+``VIDEO_SAVE_DAYS`` defaults to ``5.0`` when the deployment does not set it;
+``PRODUCT_ID`` / ``RTMP_SERVER_ADDRESS`` / ``RTMP_VIDEO_SECRET`` are read by
+``cpp_video_stream`` from the process environment.
+
+``DISK_USAGE_THRESHOLD`` is used when a recorder entry has no
+``disk_usage_threshold``; the final fallback is 85.0.
 
 The camera name in ``CAMERAS`` must match an entry ``name`` exactly (strict
 matching).  Missing required fields, unknown cameras and duplicate names raise
@@ -66,15 +71,21 @@ import tempfile
 import yaml
 
 DEPLOYED_CONFIG = Path('/map/config/usb_cam/image_record.yaml')
-CONFIG_ENV = 'USB_CAM_IMAGE_RECORD_CONFIG'
 
 # Keys that must be present for every recorder.  The stream identity cannot be
 # inferred safely: the on-robot archive layout (cameraN) does not have to match
 # the camera name.
 REQUIRED_FIELDS = ('name', 'record_topic', 'stream_name', 'stream_enable_topic', 'video_dir')
 
-# Default of cpp_video_stream's disk guard, kept identical to the back camera.
-DEFAULT_DISK_USAGE_THRESHOLD = 99.5
+# Final fallback of the recording disk guard (percent of used disk space).
+DEFAULT_DISK_USAGE_THRESHOLD = 85.0
+
+# Record-related environment defaults applied by the launch when the deployment
+# does not provide the variable.
+RECORD_ENVIRONMENT_DEFAULTS = {
+    'TZ': 'Asia/Shanghai',
+    'VIDEO_SAVE_DAYS': '5.0',
+}
 
 # Recorder modes returned by classify_record_topic().
 MODE_FUSED = 'fused'
@@ -113,9 +124,6 @@ def _seed_deployed_config(package_default):
 
 def config_path():
     """Return the image_record.yaml path, seeding /map on first start."""
-    override = os.environ.get(CONFIG_ENV, '').strip()
-    if override:
-        return Path(override)
     if DEPLOYED_CONFIG.is_file():
         return DEPLOYED_CONFIG
     default = package_config_path()
@@ -189,7 +197,7 @@ def load_image_record_config(path=None):
     if not config_file.is_file():
         raise RuntimeError(
             f'recording configuration not found: {config_file} '
-            f'(set {CONFIG_ENV} or install the usb_cam config directory)')
+            f'(check {DEPLOYED_CONFIG} or install the usb_cam config directory)')
     parameters = _read_parameters(config_file)
     recorders = parameters.get('recorders')
     if recorders is None:
@@ -233,9 +241,20 @@ def _camera_geometry(camera_param_path):
         return None, None
 
 
-def _camera_publication_flags(camera_param_path):
-    """Publication flags of one camera parameter file."""
-    parameters = _read_parameters(camera_param_path)
+def _camera_publication_flags(camera_param_path, overrides=None):
+    """Publication flags of one camera parameter file.
+
+    ``overrides`` carries launch-level parameter overrides (for example the
+    back-camera launch forces ``pub_compressed: false``), applied on top of the
+    parameter file so the topic check sees the effective configuration.
+    """
+    parameters = _read_parameters(camera_param_path) if camera_param_path else {}
+    if overrides:
+        parameters = dict(parameters)
+        parameters.update({
+            key: value for key, value in overrides.items()
+            if key in ('pub_raw', 'pub_compressed', 'pixel_format') and value is not None
+        })
 
     def flag(field, default):
         if field not in parameters:
@@ -261,6 +280,33 @@ def _camera_publication_flags(camera_param_path):
     }
 
 
+def extract_publication_overrides(parameter_overrides):
+    """Collect publication flags from launch parameter override dicts.
+
+    Later dictionaries win; only the keys relevant to the recorder topic check
+    are returned.  Returns ``{}`` when nothing is overridden.
+    """
+    keys = ('pub_raw', 'pub_compressed', 'pixel_format')
+    collected = {}
+    for overrides in parameter_overrides or ():
+        if not isinstance(overrides, dict):
+            continue
+        for key in keys:
+            if key in overrides and overrides[key] is not None:
+                collected[key] = overrides[key]
+    return collected
+
+
+def default_record_environment(environ=None):
+    """Return the record environment defaults missing from ``environ``."""
+    source = os.environ if environ is None else environ
+    defaults = {}
+    for name, value in RECORD_ENVIRONMENT_DEFAULTS.items():
+        if not str(source.get(name, '')).strip():
+            defaults[name] = value
+    return defaults
+
+
 def _normalize_topic(topic):
     """Return a root-relative topic name (leading slash, no trailing slash)."""
     text = str(topic).strip()
@@ -275,11 +321,16 @@ def _camera_topic_names(camera_name, namespace):
     return prefix + '/image_raw', prefix + '/compressed'
 
 
-def classify_record_topic(record_topic, camera_name, namespace='', camera_param_path=None):
+def classify_record_topic(record_topic, camera_name, namespace='', camera_param_path=None,
+                          publication_overrides=None):
     """Decide how the recorder for one camera has to run.
 
     Returns ``MODE_FUSED`` when ``record_topic`` is a topic the camera itself
     publishes, ``MODE_INDEPENDENT`` when it is produced under another prefix.
+
+    ``publication_overrides`` are launch-level parameter overrides for the
+    camera node (e.g. ``{'pub_compressed': False}`` in the back-camera launch);
+    they take precedence over the camera parameter file.
 
     Raises ``RuntimeError`` when the topic belongs to the camera's own prefix
     but the camera does not publish it (e.g. ``record_topic`` is the compressed
@@ -287,7 +338,7 @@ def classify_record_topic(record_topic, camera_name, namespace='', camera_param_
     """
     topic = _normalize_topic(record_topic)
     raw_topic, compressed_topic = _camera_topic_names(camera_name, namespace)
-    flags = _camera_publication_flags(camera_param_path)
+    flags = _camera_publication_flags(camera_param_path, publication_overrides)
     param_path = flags['path']
 
     if topic == raw_topic:
@@ -365,12 +416,24 @@ def recorder_parameters(camera_name, config, camera_param_path=None):
     camera_width, camera_height = _camera_geometry(camera_param_path)
     width = _as_int(entry.get('video_width', camera_width or 640), 'video_width', path)
     height = _as_int(entry.get('video_height', camera_height or 480), 'video_height', path)
-    threshold = _as_float(
-        entry.get('disk_usage_threshold', DEFAULT_DISK_USAGE_THRESHOLD),
-        'disk_usage_threshold', path)
+    if entry.get('disk_usage_threshold') is not None:
+        threshold = _as_float(entry['disk_usage_threshold'], 'disk_usage_threshold', path)
+    else:
+        env_value = os.environ.get('DISK_USAGE_THRESHOLD', '').strip()
+        if not env_value:
+            threshold = DEFAULT_DISK_USAGE_THRESHOLD
+        else:
+            try:
+                threshold = float(env_value)
+            except ValueError as error:
+                raise RuntimeError(
+                    f'DISK_USAGE_THRESHOLD={env_value!r} is not a number') from error
+            if threshold != threshold or threshold in (float('inf'), float('-inf')):
+                raise RuntimeError(f'DISK_USAGE_THRESHOLD={env_value!r} is not finite')
 
-    # Timezone is not configured here: VideoRecorder reads it from the
-    # container environment (TZ), set by the deployment.
+    # Timezone is not configured here: the launch passes the external TZ
+    # through (defaulting to Asia/Shanghai) and VideoRecorder reads it from the
+    # process environment.
     return {
         'stream_topic': topic,
         'is_compressed_image': compressed,

@@ -30,101 +30,17 @@
 # ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 # POSSIBILITY OF SUCH DAMAGE.
 
-import math
 from pathlib import Path
 import sys
-
-from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, OpaqueFunction, RegisterEventHandler
-from launch.event_handlers import OnProcessStart
-from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import ComposableNodeContainer, LoadComposableNodes
-from launch_ros.descriptions import ComposableNode
 
 _LAUNCH_DIR = str(Path(__file__).resolve().parent)
 if _LAUNCH_DIR not in sys.path:
     sys.path.insert(0, _LAUNCH_DIR)
-from apriltag_config import apriltag_component
-from container_components import selected_components
-from video_stream_config import image_stream_component
 
-
-def _camera_container(context):
-    explicit_rate = LaunchConfiguration('framerate').perform(context).strip()
-    rate = float(explicit_rate) if explicit_rate else 10.0
-    if not math.isfinite(rate) or rate <= 0:
-        raise ValueError('framerate must be finite and positive')
-    width = int(LaunchConfiguration('image_width').perform(context))
-    height = int(LaunchConfiguration('image_height').perform(context))
-    if width <= 0 or height <= 0:
-        raise ValueError('image dimensions must be positive')
-
-    # Camera, recorder and charger detector share one container process: a
-    # single launch entry, one process and one respawn policy cover them.  The
-    # optional nodes are selected by USB_CAM_CONTAINER_COMPONENTS (camera,
-    # camera+stream or camera+stream+apriltag).
-    components = selected_components()
-    print(f'[usb_cam] back-camera container components: {"+".join(components)}')
-
-    # Build fresh ComposableNode objects for every container start.  launch_ros
-    # stores remappings in a generator, which is consumed by the first load;
-    # reusing the same descriptions after respawn silently drops the remaps and
-    # the camera publishes /image_raw.
-    def make_nodes():
-        camera_node = ComposableNode(
-            package='usb_cam', plugin='usb_cam::UsbCamNode',
-            name='rgb_camera_back',
-            parameters=[LaunchConfiguration('params_file').perform(context),
-                        {'pub_compressed': False},
-                        {'image_width': width, 'image_height': height, 'framerate': rate}],
-            remappings=[('image_raw', 'rgb_camera_back/image_raw'),
-                        ('image_raw/compressed', 'rgb_camera_back/compressed'),
-                        ('image_raw/compressedDepth', 'rgb_camera_back/compressedDepth'),
-                        ('image_raw/theora', 'rgb_camera_back/image_raw/theora'),
-                        ('camera_info', 'rgb_camera_back/camera_info')],
-        )
-        nodes = [camera_node]
-        if 'stream' in components:
-            nodes.append(image_stream_component())
-        if 'apriltag' in components:
-            nodes.append(apriltag_component())
-        return nodes
-
-    container = ComposableNodeContainer(
-        name='usb_cam_with_image_stream_container',
-        namespace='',
-        package='rclcpp_components',
-        executable='component_container_mt',
-        # Loaded by the OnProcessStart handler below, so a respawned container
-        # gets its components loaded again (the built-in one-shot load does not
-        # re-run after respawn).
-        composable_node_descriptions=[],
-        output='screen',
-        # respawn keeps camera and recorder alive across USB dropouts.
-        respawn=True, respawn_delay=10,
-    )
-    def load_nodes(context):
-        return [LoadComposableNodes(
-            composable_node_descriptions=make_nodes(),
-            target_container=container,
-        )]
-
-    return [
-        container,
-        RegisterEventHandler(OnProcessStart(
-            target_action=container,
-            on_start=[OpaqueFunction(function=load_nodes)],
-        )),
-    ]
+from back_camera_container import generate_back_camera_launch  # noqa: E402
 
 
 def generate_launch_description():
-    return LaunchDescription([
-        DeclareLaunchArgument(
-            'params_file',
-            default_value='/map/config/usb_cam/back_1280x1024.yaml'),
-        DeclareLaunchArgument('image_width', default_value='1280'),
-        DeclareLaunchArgument('image_height', default_value='1024'),
-        DeclareLaunchArgument('framerate', default_value=''),
-        OpaqueFunction(function=_camera_container),
-    ])
+    return generate_back_camera_launch(
+        params_file_default='/map/config/usb_cam/back_1280x1024.yaml',
+    )

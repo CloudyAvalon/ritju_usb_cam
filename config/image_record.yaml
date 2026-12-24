@@ -6,8 +6,9 @@
 #   USB_CAM_IMAGE_RECORD_CONFIG=<path>      (explicit override)
 #   <usb_cam share>/config/image_record.yaml (package default, this file)
 #
-# Every entry is matched to the CAMERAS entry with the exact same "name"
-# (the deployment uses rgb_camera_front / rgb_camera_left / rgb_camera_right).
+# Every entry is matched to the camera name with the exact same "name"
+# (the deployment uses rgb_camera_front / rgb_camera_left / rgb_camera_right;
+# the back-camera launches use rgb_camera_back).
 # Required: name, record_topic, stream_name, stream_enable_topic, video_dir.
 # Optional: video_width/video_height (default: the camera's image_size),
 #           is_compressed_image (default: record_topic ends with /compressed),
@@ -16,9 +17,9 @@
 # record_topic is independent of the camera's own topic on purpose (existing
 # deployments record a topic produced elsewhere).
 # The stream identity mirrors the legacy cpp_video_stream launch: camera1 for
-# the front unit, camera4 for left, camera5 for right (the back camera is
-# camera3 in its own launch).  The recording timezone comes from the container
-# TZ environment variable (set by the deployment), not from this file.
+# the front unit, camera4 for left, camera5 for right and camera3 for the back
+# camera.  The recording timezone comes from the container TZ environment
+# variable (set by the deployment), not from this file.
 /**:
     ros__parameters:
       recorders:
@@ -41,3 +42,10 @@
           video_dir: /data/camera_right/videos_cpp
           video_width: 424
           video_height: 240
+        - name: rgb_camera_back
+          record_topic: /rgb_camera_back/image_raw
+          stream_name: camera3
+          stream_enable_topic: /camera3/stream_enable
+          video_dir: /video_data/camera3/videos_cpp
+          video_width: 640
+          video_height: 480

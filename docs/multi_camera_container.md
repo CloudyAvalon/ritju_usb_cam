@@ -1,7 +1,12 @@
 # Multi-camera (front/left/right) composable containers
 
 `camera.launch.py` starts every camera listed in the `CAMERAS` environment
-variable (front/left/right on the robot).  Each camera now gets its own
+variable (front/left/right on the robot).  The back-camera launches
+(`rgb_camera_back_640x480.launch.py`, `rgb_camera_back_1280x1024.launch.py`)
+use the same `image_record.yaml` (entry `rgb_camera_back`) and the same
+fusion/independent rules described below.  The container/component/recording
+builder is shared through `launch/fused_camera_container.py`; the back launches
+only pass their resolution default parameter file.  Each camera now gets its own
 `component_container_mt` instead of a standalone `Node`, so the camera and its
 recorder (`cpp_video_stream::ImageStreamNode`) share one process, one launch
 entry and one respawn policy — the same layout as the back camera
@@ -37,14 +42,25 @@ USB_CAM_CONTAINER_COMPONENTS=camera+stream     # camera + recorder (default)
 - when `stream` is selected, `cpp_video_stream` must be installed: the launch
   fails with an actionable message otherwise.  There is no silent fallback.
 
+## Launch arguments
+
+`camera.launch.py` exposes the same optional launch arguments as the
+back-camera launches (all default to empty = no override):
+
+| argument | effect when non-empty |
+|---|---|
+| `params_file` | use this camera parameter file for **every** camera (single-camera debugging only) |
+| `image_width` | `image_width` parameter override for every camera |
+| `image_height` | `image_height` parameter override for every camera |
+| `framerate` | `framerate` parameter override for every camera |
+
 ## Recording parameters (`image_record.yaml`)
 
 `config/image_record.yaml` describes one recorder per camera.  The launch uses
 `/map/config/usb_cam/image_record.yaml` (same directory as the camera parameter
 files) and **seeds it from the package default on first start**: when the file
 does not exist it is copied there, so every robot has a persistent, editable
-copy.  `USB_CAM_IMAGE_RECORD_CONFIG=<path>` overrides the path and disables the
-seeding; if `/map` is missing or read-only the package default is used with a
+copy.  If `/map` is missing or read-only the package default is used with a
 warning (`[usb_cam] WARNING: cannot seed ...`).
 
 ```yaml
@@ -90,9 +106,15 @@ The launch maps the YAML onto the flat parameters the component expects:
 
 The stream identity is deliberately **not inferred** from the camera name: the
 on-robot archive layout (`cameraN`, the back camera records as `camera3`) does
-not have to match the camera name.  The recording timezone is not configured
-here: `VideoRecorder` uses the container's `TZ` environment variable, which the
-deployment sets outside the launch.
+not have to match the camera name.
+
+Record-related environment variables: `TZ` and `VIDEO_SAVE_DAYS` are passed
+through when the deployment sets them; when absent the launch provides
+`TZ=Asia/Shanghai` and `VIDEO_SAVE_DAYS=5.0` (only when `stream` is selected).
+`PRODUCT_ID`, `RTMP_SERVER_ADDRESS` and `RTMP_VIDEO_SECRET` are read by
+`cpp_video_stream` from the process environment and passed through unchanged.
+`disk_usage_threshold` precedence: `image_record.yaml` entry value, else the
+`DISK_USAGE_THRESHOLD` environment variable, else 85.0.
 
 ## Fusing or running the recorder separately
 
@@ -139,7 +161,8 @@ The startup log prints the resolved recording configuration, which makes a
 deployment/archive mismatch visible:
 
 ```text
-[usb_cam] multi-camera container components: camera+stream
+[usb_cam] container components: camera+stream
+[usb_cam] rgb_camera_front remappings: [('image_raw', 'rgb_camera_front/image_raw'), ...]
 [usb_cam] seeded /map/config/usb_cam/image_record.yaml from /home/.../share/usb_cam/config/image_record.yaml
 [usb_cam] recording configuration: /map/config/usb_cam/image_record.yaml
 [usb_cam] rgb_camera_front: mode=fused record_topic=/rgb_camera_front/compressed compressed=True stream=camera1 topic=/camera1/stream_enable dir=/data/camera1/videos_cpp

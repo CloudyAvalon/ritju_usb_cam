@@ -51,7 +51,8 @@ def write_yaml(path, recorders):
     return path
 
 
-def test_mapping_defaults():
+def test_mapping_defaults(monkeypatch):
+    monkeypatch.delenv('DISK_USAGE_THRESHOLD', raising=False)
     parameters = irc.recorder_parameters('front', make_config([entry()]))
     assert parameters == {
         'stream_topic': '/rgb_camera_front/compressed',
@@ -61,7 +62,7 @@ def test_mapping_defaults():
         'video_dir': '/video_data/front/videos_cpp',
         'video_width': 640,
         'video_height': 480,
-        'disk_usage_threshold': 99.5,
+        'disk_usage_threshold': 85.0,
     }
 
 
@@ -119,10 +120,43 @@ def test_bad_boolean_rejected():
         irc.recorder_parameters('front', config)
 
 
-def test_config_path_env_override(tmp_path, monkeypatch):
-    override = tmp_path / 'custom.yaml'
-    monkeypatch.setenv(irc.CONFIG_ENV, str(override))
-    assert irc.config_path() == override
+def test_disk_usage_threshold_env_and_default(monkeypatch):
+    config = make_config([entry('front')])
+    monkeypatch.delenv('DISK_USAGE_THRESHOLD', raising=False)
+    assert irc.recorder_parameters('front', config)['disk_usage_threshold'] == 85.0
+    monkeypatch.setenv('DISK_USAGE_THRESHOLD', '70')
+    assert irc.recorder_parameters('front', config)['disk_usage_threshold'] == 70.0
+    monkeypatch.setenv('DISK_USAGE_THRESHOLD', 'abc')
+    with pytest.raises(RuntimeError, match='DISK_USAGE_THRESHOLD'):
+        irc.recorder_parameters('front', config)
+
+
+def test_disk_usage_threshold_yaml_wins(monkeypatch):
+    monkeypatch.setenv('DISK_USAGE_THRESHOLD', '70')
+    config = make_config([entry('front', disk_usage_threshold=60.0)])
+    assert irc.recorder_parameters('front', config)['disk_usage_threshold'] == 60.0
+
+
+def test_extract_publication_overrides():
+    assert irc.extract_publication_overrides([]) == {}
+    assert irc.extract_publication_overrides([
+        {'image_width': 640},
+        {'pub_compressed': False},
+    ]) == {'pub_compressed': False}
+    assert irc.extract_publication_overrides([
+        {'pub_raw': True, 'pub_compressed': True, 'pixel_format': 'yuyv2rgb'},
+        {'pub_compressed': False, 'other': 1},
+    ]) == {'pub_raw': True, 'pub_compressed': False, 'pixel_format': 'yuyv2rgb'}
+
+
+def test_default_record_environment():
+    assert irc.default_record_environment({}) == {
+        'TZ': 'Asia/Shanghai', 'VIDEO_SAVE_DAYS': '5.0'}
+    assert irc.default_record_environment(
+        {'TZ': 'UTC', 'VIDEO_SAVE_DAYS': '2'}) == {}
+    assert irc.default_record_environment(
+        {'TZ': '  ', 'VIDEO_SAVE_DAYS': ''}) == {
+            'TZ': 'Asia/Shanghai', 'VIDEO_SAVE_DAYS': '5.0'}
 
 
 def camera_file(tmp_path, **parameters):
@@ -193,13 +227,54 @@ def test_classify_respects_namespace(tmp_path):
         camera) == irc.MODE_INDEPENDENT
 
 
+def test_back_recorder_parameters(tmp_path):
+    path = Path(__file__).resolve().parents[1] / 'config' / 'image_record.yaml'
+    config = irc.load_image_record_config(path)
+    camera = camera_file(tmp_path, image_width=1280, image_height=1024,
+                         pixel_format='mjpeg2rgb', pub_raw=True, pub_compressed=False)
+    parameters = irc.recorder_parameters('rgb_camera_back', config, camera)
+    assert parameters['stream_topic'] == '/rgb_camera_back/image_raw'
+    assert parameters['is_compressed_image'] is False
+    assert parameters['stream_name'] == 'camera3'
+    assert parameters['stream_enable_topic'] == '/camera3/stream_enable'
+    assert parameters['video_dir'] == '/video_data/camera3/videos_cpp'
+    assert (parameters['video_width'], parameters['video_height']) == (640, 480)
+    assert irc.classify_record_topic(
+        parameters['stream_topic'], 'rgb_camera_back', '', camera) == irc.MODE_FUSED
+
+
+def test_publication_overrides(tmp_path):
+    # The 1280x1024 back launch forces pub_compressed: false; asking to record
+    # the compressed topic must be rejected even if the file says true.
+    camera = camera_file(tmp_path, pub_compressed=True)
+    with pytest.raises(RuntimeError, match='pub_compressed=false'):
+        irc.classify_record_topic(
+            'rgb_camera_back/compressed', 'rgb_camera_back', '', camera,
+            publication_overrides={'pub_compressed': False})
+
+
+def test_publication_overrides_enable_raw(tmp_path):
+    camera = camera_file(tmp_path, pub_raw=False, pub_compressed=True)
+    assert irc.classify_record_topic(
+        'rgb_camera_back/image_raw', 'rgb_camera_back', '', camera,
+        publication_overrides={'pub_raw': True}) == irc.MODE_FUSED
+
+
+def test_publication_overrides_pixel_format(tmp_path):
+    camera = camera_file(tmp_path, pub_compressed=True,
+                         pixel_format='mjpeg2rgb')
+    with pytest.raises(RuntimeError, match='pixel_format'):
+        irc.classify_record_topic(
+            'rgb_camera_back/compressed', 'rgb_camera_back', '', camera,
+            publication_overrides={'pixel_format': 'yuyv2rgb'})
+
+
 def test_seed_deployed_config(tmp_path, monkeypatch):
     default = tmp_path / 'default.yaml'
     default.write_text('recorders: []\n', encoding='utf-8')
     deployed = tmp_path / 'map' / 'usb_cam' / 'image_record.yaml'
     monkeypatch.setattr(irc, 'DEPLOYED_CONFIG', deployed)
     monkeypatch.setattr(irc, 'package_config_path', lambda: default)
-    monkeypatch.delenv(irc.CONFIG_ENV, raising=False)
     assert irc.config_path() == deployed
     assert deployed.read_text(encoding='utf-8') == default.read_text(encoding='utf-8')
 
@@ -212,7 +287,6 @@ def test_seed_falls_back_to_package_default(tmp_path, monkeypatch):
     deployed = blocker / 'image_record.yaml'  # parent is a file: mkdir fails
     monkeypatch.setattr(irc, 'DEPLOYED_CONFIG', deployed)
     monkeypatch.setattr(irc, 'package_config_path', lambda: default)
-    monkeypatch.delenv(irc.CONFIG_ENV, raising=False)
     assert irc.config_path() == default
     assert not deployed.exists()
 
@@ -223,7 +297,7 @@ def test_shipped_config_matches_deployment():
     path = Path(__file__).resolve().parents[1] / 'config' / 'image_record.yaml'
     config = irc.load_image_record_config(path)
     assert set(config['recorders']) == {
-        'rgb_camera_front', 'rgb_camera_left', 'rgb_camera_right'}
+        'rgb_camera_front', 'rgb_camera_left', 'rgb_camera_right', 'rgb_camera_back'}
     for name, recorder in config['recorders'].items():
         assert recorder['record_topic'].strip(), name
         assert recorder['stream_name'].strip(), name

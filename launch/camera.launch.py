@@ -39,11 +39,12 @@ Each camera from the ``CAMERAS`` environment variable gets its own
 * ``cpp_video_stream::ImageStreamNode`` (optional, selected by
   ``USB_CAM_CONTAINER_COMPONENTS``, parameters from ``image_record.yaml``).
 
-The container is started with an empty description list and the components are
-loaded from an ``OnProcessStart`` handler that builds fresh ``ComposableNode``
-objects.  ``launch_ros`` stores remappings in a generator, so reusing the same
-descriptions after a respawn would silently drop the topic remappings (the back
-camera launches use the same pattern).
+The container, component loading and recording logic is shared with the
+back-camera launches through ``fused_camera_container.py``.
+
+Optional launch arguments (all default empty = no override; non-empty values
+apply to every camera; ``params_file`` is intended for single-camera
+debugging): ``params_file``, ``image_width``, ``image_height``, ``framerate``.
 """
 
 import json
@@ -57,27 +58,22 @@ sys.path.append(dir_path)
 
 from camera_config import CameraConfig, USB_CAM_DIR  # noqa: E402
 from container_components import selected_components  # noqa: E402
-from image_record_config import (  # noqa: E402
-    MODE_FUSED,
-    MODE_INDEPENDENT,
-    classify_record_topic,
-    ensure_recorder_package,
-    load_image_record_config,
-    recorder_component,
-    recorder_node,
-    recorder_parameters,
+from fused_camera_container import (  # noqa: E402
+    CameraSpec,
+    announce_cameras,
+    camera_container_actions,
+    independent_recorder_actions,
+    parameter_overrides_from_launch_args,
+    record_environment_actions,
+    resolve_recording_plan,
 )
 
 from launch import LaunchDescription  # noqa: E402
-from launch.actions import OpaqueFunction, RegisterEventHandler  # noqa: E402
-from launch.event_handlers import OnProcessStart  # noqa: E402
-from launch_ros.actions import ComposableNodeContainer, LoadComposableNodes  # noqa: E402
-from launch_ros.descriptions import ComposableNode  # noqa: E402
+from launch.actions import DeclareLaunchArgument, OpaqueFunction  # noqa: E402
+from launch.substitutions import LaunchConfiguration  # noqa: E402
 
 # Cameras hosted by this launch: AprilTag only exists in the back-camera stack.
 ALLOWED_COMPONENTS = ('camera', 'stream')
-# Respawn policy shared with the back-camera container.
-RESPAWN_DELAY_S = 10
 
 
 def parse_cameras():
@@ -141,96 +137,42 @@ if camera_infos != None:
 # )
 
 
-def _camera_container(camera, components, recorder_params, recorder_modes):
-    """Build the container action and its deferred component loading."""
-    namespace = camera.namespace or ''
-    container = ComposableNodeContainer(
-        # Distinct name per camera: several containers may run side by side.
-        name=f'usb_cam_with_image_stream_container_{camera.name}',
-        namespace=namespace,
-        package='rclcpp_components',
-        executable='component_container_mt',
-        # Loaded by the OnProcessStart handler below, so a respawned container
-        # gets its components loaded again (the built-in one-shot load does not
-        # re-run after respawn).
-        composable_node_descriptions=[],
-        output='screen',
-        respawn=True,
-        respawn_delay=RESPAWN_DELAY_S,
-    )
+def _launch_setup(context):
+    components = selected_components(allowed=ALLOWED_COMPONENTS)
+    launch_overrides = parameter_overrides_from_launch_args(context)
+    params_file_arg = LaunchConfiguration('params_file').perform(context).strip()
+    if params_file_arg and not Path(params_file_arg).is_file():
+        raise FileNotFoundError(f'camera parameter file not found: {params_file_arg}')
 
-    def make_nodes():
-        # Fresh objects for every container start: launch_ros keeps remappings
-        # in a generator that is consumed by the first load.
-        nodes = [
-            ComposableNode(
-                package='usb_cam', plugin='usb_cam::UsbCamNode',
-                name=camera.name,
-                namespace=namespace,
-                parameters=[str(camera.param_path)],
-                remappings=camera.remappings or [],
-            )
-        ]
-        if ('stream' in components and
-                recorder_modes.get(camera.name) == MODE_FUSED):
-            nodes.append(recorder_component(camera.name, recorder_params[camera.name]))
-        return nodes
+    cameras = []
+    for camera in CAMERAS:
+        cameras.append(CameraSpec(
+            name=camera.name,
+            param_file=params_file_arg or str(camera.param_path),
+            namespace=camera.namespace or '',
+            remappings=tuple(camera.remappings or ()),
+            parameter_overrides=(launch_overrides,) if launch_overrides else (),
+        ))
+    announce_cameras(cameras, components)
 
-    def load_nodes(context):
-        return [LoadComposableNodes(
-            composable_node_descriptions=make_nodes(),
-            target_container=container,
-        )]
+    recorder_params, recorder_modes = resolve_recording_plan(cameras, components)
 
-    return [
-        container,
-        RegisterEventHandler(OnProcessStart(
-            target_action=container,
-            on_start=[OpaqueFunction(function=load_nodes)],
-        )),
-    ]
+    actions = []
+    if 'stream' in components:
+        actions.extend(record_environment_actions())
+    for camera in cameras:
+        actions.extend(camera_container_actions(
+            camera, components, recorder_params, recorder_modes))
+    actions.extend(independent_recorder_actions(
+        cameras, components, recorder_params, recorder_modes))
+    return actions
 
 
 def generate_launch_description():
-    components = selected_components(allowed=ALLOWED_COMPONENTS)
-    print(f'[usb_cam] multi-camera container components: {"+".join(components)}')
-
-    # Resolve (and validate) the recording parameters once, at launch start, so
-    # typos/missing entries fail here instead of leaving a silent recorder-less
-    # camera.  The parameters are reused by every container start.
-    recorder_params = {}
-    recorder_modes = {}
-    if 'stream' in components:
-        ensure_recorder_package()
-        record_config = load_image_record_config()
-        print(f'[usb_cam] recording configuration: {record_config["path"]}')
-        for camera in CAMERAS:
-            parameters = recorder_parameters(
-                camera.name, record_config, camera.param_path)
-            # Fuse the recorder only when it records a topic this camera
-            # publishes; a topic under the camera prefix must be published
-            # (config error otherwise), any other prefix runs independently.
-            mode = classify_record_topic(
-                parameters['stream_topic'], camera.name,
-                camera.namespace or '', camera.param_path)
-            recorder_params[camera.name] = parameters
-            recorder_modes[camera.name] = mode
-            print(
-                f'[usb_cam] {camera.name}: mode={mode} '
-                f'record_topic={parameters["stream_topic"]} '
-                f'compressed={parameters["is_compressed_image"]} '
-                f'stream={parameters["stream_name"]} '
-                f'topic={parameters["stream_enable_topic"]} '
-                f'dir={parameters["video_dir"]}')
-
-    actions = []
-    for camera in CAMERAS:
-        actions.extend(_camera_container(
-            camera, components, recorder_params, recorder_modes))
-    # Recorders that record a topic produced elsewhere must not share the
-    # camera container: start one standalone process per such camera.
-    for camera in CAMERAS:
-        if (recorder_modes.get(camera.name) == MODE_INDEPENDENT):
-            print(f'[usb_cam] {camera.name}: recorder starts independently')
-            actions.append(recorder_node(camera.name, recorder_params[camera.name]))
-    return LaunchDescription(actions)
+    return LaunchDescription([
+        DeclareLaunchArgument('params_file', default_value=''),
+        DeclareLaunchArgument('image_width', default_value=''),
+        DeclareLaunchArgument('image_height', default_value=''),
+        DeclareLaunchArgument('framerate', default_value=''),
+        OpaqueFunction(function=_launch_setup),
+    ])
